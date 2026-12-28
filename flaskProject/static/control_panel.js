@@ -62,6 +62,7 @@ async function confirmation(requestId) {
         await new Promise(resolve => setTimeout(resolve, 1000));
         const answer = await callServer(`/check_barrier_status?request_id=${requestId}`);
         if (answer.status === 'completed') return;
+        if (answer.status === 'refused') return 'Refused: the emergency button of the barrier was just pressed. Check that the rescuers have passed, then try again in a minute.';
     }
     return 'The barrier did not confirm. It may be offline.';
 }

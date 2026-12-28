@@ -15,7 +15,7 @@ Software
 
 Hardware
   - Sensor device: Arduino, NodeMCU, DHT11, MQ135, GPS module
-  - Barrier: NodeMCU and a servo motor
+  - Barrier: NodeMCU, a servo motor and an emergency button
 
 
 2. START THE SERVER
@@ -127,6 +127,7 @@ restart the server and then the sensor device.
   Arduino pin 12 (RX)   NodeMCU D5 (TX)
   Arduino pin 13 (TX)   NodeMCU D6 (RX)
   NodeMCU D3            Servo signal (barrier)
+  NodeMCU D1            Emergency button (barrier), other side to GND
 
 Connect the grounds of all the boards together. A 5 V Arduino needs a level
 shifter or a voltage divider between its pin 13 and NodeMCU D6, because the
@@ -141,11 +142,12 @@ NodeMCU works at 3.3 V.
   3. Upload AQS_Com_FIN_Exam to the NodeMCU of the sensor device.
   4. Upload Barriers_exam to the NodeMCU of the barrier. Keep clear of it the
      first time: it goes to the open position. After that it moves only when
-     the operator presses Open or Close, and a power cut does not change its
-     position.
+     the operator presses Open or Close, or someone presses its emergency
+     button. A power cut does not change its position.
 
-Without WiFi, broker or server the barrier cannot be moved from the website.
-On a real road there must also be a way to open it by hand, for rescuers.
+The emergency button only opens the barrier. It works without WiFi, broker or
+server, but not without power: on a real road there must also be a way to
+release the barrier by hand.
 
 Take the sensor device outdoors: it sends nothing until the GPS has a
 position. Both NodeMCU sketches print messages on the Serial Monitor at
@@ -177,6 +179,8 @@ values. The MQ135 also reacts to other gases, so its CO2 is an estimate.
     every zone, measurements appear only in History, as "out".
   - Control panel: the barrier appears after its first connection. Press
     Open or Close and check that it moves and that its status changes.
+  - Emergency button: close the barrier, switch off the WiFi and press the
+    button. The barrier must open at once.
 
 
 SECURITY

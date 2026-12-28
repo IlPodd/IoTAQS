@@ -13,17 +13,16 @@
 {% block content %}
 <div id="live">
     {% if unsafe %}
+    {% set unsafe_names = unsafe | map(attribute='zone') | list %}
+    {% set to_close = barriers | selectattr('status') | selectattr('zone', 'in', unsafe_names) | list %}
     <section class="band over" id="warning">
         <div class="split" style="align-items: center">
             <div>
                 <h1>{{ names(unsafe) }} {{ 'is over the limit and its barrier is open' if unsafe | length == 1 else 'are over the limit with an open barrier' }}</h1>
-                <p class="lead">Closing the barrier is recommended.
+                <p class="lead">{% if to_close | selectattr('opened_by_button', 'true') | list %}Opened with the emergency button: check that the rescuers have passed before closing.{% else %}Closing the barrier is recommended.{% endif %}
                     <span id="notified" hidden>Public entities have been notified.</span></p>
             </div>
             <div class="controls">
-                {% set unsafe_names = unsafe | map(attribute='zone') | list %}
-                {% set to_close = [] %}
-                {% for barrier in barriers if barrier.status and barrier.zone in unsafe_names %}{% set _ = to_close.append(barrier) %}{% endfor %}
                 {% for barrier in to_close %}
                 <button type="button" class="button large" data-barrier="{{ barrier.barrier_id }}" data-action="close">{{ 'Close the barrier' if to_close | length == 1 else 'Close ' ~ barrier.barrier_id }}</button>
                 {% endfor %}
@@ -65,7 +64,7 @@
                     <div class="info">
                         <h3>{{ barrier.zone }}</h3>
                         <p class="id">{{ barrier.barrier_id }}</p>
-                        <p class="status" role="status">{{ 'Open' if barrier.status else 'Closed' }}</p>
+                        <p class="status" role="status">{{ 'Closed' if not barrier.status else 'Opened with the emergency button' if barrier.opened_by_button else 'Open' }}</p>
                         <p class="error" role="alert" hidden></p>
                     </div>
                     <div class="actions">

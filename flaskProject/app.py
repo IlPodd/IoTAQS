@@ -518,7 +518,7 @@ def control_barrier():
 @app.route('/check_barrier_status', methods=['GET'])
 @login_required(api=True)
 def check_barrier_status():
-    """'completed' once the barrier has confirmed, 'pending' until then."""
+    """'pending' until the barrier answers, then 'completed', or 'refused' if it did not move."""
     try:
         result = requests_collection.find_one({'id_request': request.args.get('request_id', '')})
     except Exception as e:

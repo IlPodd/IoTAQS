@@ -205,8 +205,10 @@ def test_barrier_command_and_confirmation(admin, broker):
         return admin.get(f"/check_barrier_status?request_id={request_id}").json["status"]
 
     assert state() == "pending"
-    barrier_says(broker, "open", id_req=request_id)  # not what was asked
+    barrier_says(broker, "open")  # not an answer
     assert state() == "pending"
+    barrier_says(broker, "open", id_req=request_id)
+    assert state() == "refused"
     barrier_says(broker, "close", id_req=request_id)
     assert state() == "completed"
 
@@ -294,3 +296,24 @@ def test_bad_air_never_moves_a_barrier(admin, broker):
             measure(broker, "Parchetto", AQM=ppm)
             admin.get("/control_panel")
     assert {payload for _, payload in broker.published} == {"RESPONSE: DATA STORED"}
+
+
+def test_emergency_button_is_shown_until_the_barrier_is_closed(admin, broker):
+    measure(broker, "Parchetto", AQM=1240)
+    barrier_says(broker, "open", opened_by_button=True)
+    page = admin.get("/control_panel").text
+    assert "Opened with the emergency button</p>" in page
+    assert "check that the rescuers have passed" in page
+    assert "is recommended" not in page
+
+    barrier_says(broker, "close")
+    barrier_says(broker, "open")
+    page = admin.get("/control_panel").text
+    assert "emergency button" not in page
+    assert "Closing the barrier is recommended" in page
+
+
+def test_panel_works_with_barriers_stored_by_older_versions(admin, db, broker):
+    db["barriers"].insert_one({"barrier_id": "Barrier_001", "zone": "Parchetto", "status": True})
+    measure(broker, "Parchetto", AQM=1240)
+    assert "Closing the barrier is recommended" in admin.get("/control_panel").text

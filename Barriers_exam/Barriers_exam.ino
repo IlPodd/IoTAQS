@@ -3,10 +3,12 @@
 #include <ArduinoJson.h>
 #include <ESP8266WiFi.h>
 #include <PubSubClient.h>
+#include <Ticker.h>
 #include "secrets.h" // Passwords and certificates, see secrets.example.h
 
-// The barrier moves only when the operator says so, never because of the air
-// quality: the bad air can come from a fire, and rescuers must be able to pass.
+// The barrier moves only when the operator says so or when someone presses its
+// emergency button, never because of the air quality: the bad air can come from
+// a fire, and rescuers must be able to pass.
 
 // ---------------------- Configuration ----------------------
 
@@ -25,6 +27,14 @@ const int OPEN_ANGLE = 180;
 const int CLOSED_ANGLE = 0;
 const int STEP_DELAY = 5; // milliseconds per degree
 
+// Emergency button between this pin and GND. It only opens the barrier, and
+// works without WiFi, broker and server.
+const int BUTTON_PIN = D1;
+const int BUTTON_PRESSED = LOW; // HIGH for a contact that opens when pressed
+const unsigned long BUTTON_CHECK = 20;       // milliseconds
+const int BUTTON_CHECKS = 3;                 // equal readings, to ignore interference
+const unsigned long EMERGENCY_TIME = 60000;  // after the button, close commands are refused
+
 // ---------------------- Global Variables ----------------------
 
 Servo myServo;
@@ -35,13 +45,50 @@ WiFiClient espClient;
 #endif
 PubSubClient client(espClient);
 
-String status; // "open" or "close", the last command of the operator
+String status; // "open" or "close"
+
+Ticker button_timer;
+volatile bool button_event = false;      // pressed, and not handled by the loop yet
+volatile unsigned long last_pressed = 0; // milliseconds
+bool opened_by_button = false;           // until the operator closes the barrier
 
 // Command received and not executed yet. One is enough: client.loop() handles
 // at most one message per call and the command is executed right after it.
 bool command_pending = false;
 String command_action;
 String command_id;
+
+// ---------------------- Emergency button ----------------------
+
+// Called by a timer, which also runs while the rest of the sketch waits for the
+// network. It opens the barrier at once and leaves the rest to HandleButton().
+void CheckButton() {
+    static int count = 0;
+    if (digitalRead(BUTTON_PIN) != BUTTON_PRESSED) {
+        count = 0;
+        return;
+    }
+    if (count < BUTTON_CHECKS) {
+        if (++count < BUTTON_CHECKS) return;
+        myServo.write(OPEN_ANGLE);
+        button_event = true;
+    }
+    last_pressed = millis();
+}
+
+void SavePosition(char position);
+void PublishStatus(const String& id_req);
+
+void HandleButton() {
+    if (!button_event) return;
+    button_event = false;
+
+    Serial.println("Opened with the emergency button");
+    status = "open";
+    opened_by_button = true;
+    SavePosition('E');
+    PublishStatus(""); // If there is no connection, it is sent when it comes back
+}
 
 // ---------------------- WiFi ----------------------
 
@@ -52,6 +99,7 @@ void HandleWifi() {
     Serial.print(SSID_WIFI);
     WiFi.begin(SSID_WIFI, PASSWORD_WIFI);
     while (WiFi.status() != WL_CONNECTED) {
+        HandleButton();
         delay(500);
         Serial.print(".");
     }
@@ -68,6 +116,7 @@ void HandleClock() {
     Serial.print("Waiting for the time");
     configTime(0, 0, "pool.ntp.org");
     while (time(nullptr) <= 1700000000) {
+        HandleButton();
         delay(500);
         Serial.print(".");
     }
@@ -101,6 +150,7 @@ void PublishStatus(const String& id_req) {
     doc["type"] = "status";
     doc["data"] = status;
     if (id_req.length() > 0) doc["id_req"] = id_req;
+    if (opened_by_button) doc["opened_by_button"] = true;
 
     String message;
     serializeJson(doc, message);
@@ -137,35 +187,41 @@ void HandleMqtt() {
 
 // The position is kept in the flash memory, so that the barrier does not move
 // by itself when the power comes back
-const int POSITION_ADDRESS = 0;
+const int POSITION_ADDRESS = 0; // 'C' closed, 'O' open, 'E' opened with the button
 
-String LoadPosition() {
+void LoadPosition() {
     EEPROM.begin(1);
+    char position = EEPROM.read(POSITION_ADDRESS);
     // Open unless it was closed by a command: also at the very first start
-    return EEPROM.read(POSITION_ADDRESS) == 'C' ? "close" : "open";
+    status = position == 'C' ? "close" : "open";
+    opened_by_button = position == 'E';
 }
 
-void SavePosition(const String& position) {
-    EEPROM.write(POSITION_ADDRESS, position == "close" ? 'C' : 'O');
+void SavePosition(char position) {
+    EEPROM.write(POSITION_ADDRESS, position);
     if (!EEPROM.commit()) Serial.println("ERROR: position not saved");
 }
 
 void MoveBarrier(const String& action) {
     if (action == status) return;
 
-    SavePosition(action); // First, so a power cut halfway does not cancel the command
+    // Saved first, so a power cut halfway does not cancel the command
+    SavePosition(action == "close" ? 'C' : 'O');
     if (action == "open") {
         for (int angle = CLOSED_ANGLE; angle <= OPEN_ANGLE; angle++) {
+            if (button_event) return; // The button has already opened it
             myServo.write(angle);
             delay(STEP_DELAY);
         }
     } else {
         for (int angle = OPEN_ANGLE; angle >= CLOSED_ANGLE; angle--) {
+            if (button_event) return;
             myServo.write(angle);
             delay(STEP_DELAY);
         }
     }
     status = action;
+    opened_by_button = false;
 }
 
 void HandleCommand() {
@@ -176,8 +232,14 @@ void HandleCommand() {
         Serial.println("Ignored unknown command: " + command_action);
         return;
     }
-    MoveBarrier(command_action);
-    // Always answer, even if the barrier was already in the requested position
+    bool emergency = opened_by_button && millis() - last_pressed < EMERGENCY_TIME;
+    if (command_action == "close" && emergency) {
+        Serial.println("Refused: the emergency button was just pressed");
+    } else {
+        MoveBarrier(command_action);
+        HandleButton(); // It may have been pressed during the movement
+    }
+    // Always answer with the real position, even if it is not the requested one
     PublishStatus(command_id);
 }
 
@@ -188,10 +250,14 @@ void setup() {
 
     // Stay where the last command left the barrier. The angle is set before
     // attach(), which otherwise moves the servo to the middle.
-    status = LoadPosition();
+    LoadPosition();
     myServo.write(status == "open" ? OPEN_ANGLE : CLOSED_ANGLE);
     myServo.attach(D3);
     Serial.println("Barrier position: " + status);
+
+    // Before the network, so the button works from the first moment
+    pinMode(BUTTON_PIN, INPUT_PULLUP);
+    button_timer.attach_ms(BUTTON_CHECK, CheckButton);
 
 #if MQTT_TLS
     HandleWifi();
@@ -207,5 +273,6 @@ void setup() {
 void loop() {
     HandleWifi();
     HandleMqtt();
+    HandleButton();
     HandleCommand();
 }
