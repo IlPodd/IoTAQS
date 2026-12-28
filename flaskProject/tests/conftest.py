@@ -45,6 +45,7 @@ def broker(monkeypatch):
 
 @pytest.fixture
 def web(db, broker):
+    server.login_attempts.clear()
     return server.app.test_client()
 
 

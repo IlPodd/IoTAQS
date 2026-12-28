@@ -3,11 +3,15 @@
 #include <PubSubClient.h>
 #include <ESP8266HTTPClient.h>
 #include <SoftwareSerial.h>
-#include "secrets.h" // SSID_WIFI and PASSWORD_WIFI, see secrets.example.h
+#include "secrets.h" // Passwords and certificates, see secrets.example.h
 
 // ---------------------- Configuration ----------------------
 
 // MQTT Configuration
+// The default is a public broker, where anyone can send false measurements.
+// Use the address of your own broker. If it is across the internet, also set
+// MQTT_TLS to 1 and the port to 8883.
+#define MQTT_TLS 0
 const char* MQTT_SERVER = "test.mosquitto.org";
 const int MQTT_PORT = 1883;
 const String MQTT_TOPIC_BASE = "IoTAQStation";
@@ -39,7 +43,11 @@ typedef struct {
 // ---------------------- Global Variables ----------------------
 
 SoftwareSerial Serial_Arduino(D6, D5); // RX, TX
+#if MQTT_TLS
+BearSSL::WiFiClientSecure espClient;
+#else
 WiFiClient espClient;
+#endif
 PubSubClient client(espClient);
 
 const String OUT_OF_ZONE = "out";
@@ -64,14 +72,43 @@ void HandleWifi() {
     Serial.println(WiFi.localIP());
 }
 
+// Certificates have an expiry date, so checking them needs the current time
+void HandleClock() {
+    if (time(nullptr) > 1700000000) return;
+
+    Serial.print("Waiting for the time");
+    configTime(0, 0, "pool.ntp.org");
+    while (time(nullptr) <= 1700000000) {
+        delay(500);
+        Serial.print(".");
+    }
+    Serial.println();
+}
+
+// ---------------------- TLS ----------------------
+
+// Built at the first use, so it takes no memory without TLS
+BearSSL::X509List* TrustedCerts() {
+    static BearSSL::X509List certs(TRUSTED_CERTS);
+    return &certs;
+}
+
 // ---------------------- Zones ----------------------
 
 // Download the zones from the server. Returns false if there is no valid map.
 bool LoadMap() {
     Serial.println("Map requesting....");
-    WiFiClient map_client;
+    std::unique_ptr<WiFiClient> map_client;
+    if (MAP_SOURCE.startsWith("https:")) {
+        HandleClock();
+        BearSSL::WiFiClientSecure* secure_client = new BearSSL::WiFiClientSecure();
+        secure_client->setTrustAnchors(TrustedCerts());
+        map_client.reset(secure_client);
+    } else {
+        map_client.reset(new WiFiClient());
+    }
     HTTPClient http;
-    http.begin(map_client, MAP_SOURCE);
+    http.begin(*map_client, MAP_SOURCE);
     int http_code = http.GET();
     if (http_code != HTTP_CODE_OK) {
         Serial.println("ERROR: map request failed, code " + String(http_code));
@@ -133,7 +170,9 @@ void HandleMqtt() {
         // The client id must be unique on the whole broker, or the two
         // clients that share it keep disconnecting each other
         String client_id = DEVICE_ID + "_" + String(ESP.getChipId(), HEX);
-        if (!client.connect(client_id.c_str())) {
+        // The user name on the broker is DEVICE_ID
+        bool login = strlen(MQTT_PASSWORD) > 0;
+        if (!client.connect(client_id.c_str(), login ? DEVICE_ID.c_str() : nullptr, login ? MQTT_PASSWORD : nullptr)) {
             Serial.println("MQTT not connected, state " + String(client.state()));
             return;
         }
@@ -217,6 +256,10 @@ void setup() {
         HandleWifi();
     }
 
+#if MQTT_TLS
+    HandleClock();
+    espClient.setTrustAnchors(TrustedCerts());
+#endif
     client.setServer(MQTT_SERVER, MQTT_PORT);
     client.setCallback(OnMqttReceived);
     client.setBufferSize(512); // The default 256 bytes barely hold a measurement

@@ -12,3 +12,11 @@ geo_zones = [
 
 # Zone name sent by a device that is outside every zone
 OUT_OF_ZONE = "out"
+
+ZONE_NAMES = [name for _, _, _, name in geo_zones]
+
+# Barrier -> its zone, the same as BARRIER_ID and ZONE in its sketch. Messages
+# about any other zone or barrier are ignored.
+barriers = {
+    "Barrier_001": "Parchetto",
+}

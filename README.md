@@ -42,6 +42,7 @@ flowchart LR
 | [`AQS_Com_FIN_Exam`](AQS_Com_FIN_Exam) | NodeMCU | Finds the current zone and publishes the readings |
 | [`Barriers_exam`](Barriers_exam) | NodeMCU | Moves the barrier and reports its status |
 | [`flaskProject`](flaskProject) | Server | Website, database and barrier commands |
+| [`broker`](broker) | Server | Configuration of a private MQTT broker |
 
 ### Air quality index
 
@@ -61,7 +62,23 @@ ADMIN_PASSWORD=choose-a-password python app.py
 Then open http://localhost:5000. The control panel user is `admin`.
 
 > [!WARNING]
-> By default the project uses `test.mosquitto.org`, a public MQTT broker: anyone can read the measurements, send false ones and move the barriers. Use it only for demos.
+> By default the project uses `test.mosquitto.org`, a public MQTT broker: anyone can read the measurements, send false ones and move the barriers. Use it only for demos. For real use, follow [Security](#security).
+
+## Security
+
+- **Use your own MQTT broker.** [`broker`](broker) has a ready configuration for [Mosquitto](https://mosquitto.org): every device has its own password and can only use its own topic. Step 3 of [readme.txt](readme.txt) explains how to start it.
+- **Use TLS outside your local network.** Without it, passwords travel in clear. It is supported between the broker, the server and both NodeMCU sketches.
+- **Publish the website over HTTPS.** Run it with `waitress-serve`, behind a proxy such as Caddy or nginx, and set `BEHIND_HTTPS_PROXY=1`:
+
+  ```bash
+  waitress-serve --listen=127.0.0.1:8080 --no-clear-untrusted-proxy-headers app:app
+  ```
+
+- **Keep MongoDB private.** Do not open its port to the internet.
+
+The readings are public on purpose, on the pages and as JSON: `/GetZones`, `/RealTime/download` and `/History/download` need no login. The control panel and every barrier command do. After 5 wrong passwords an address waits 5 minutes, and a login lasts 8 hours.
+
+Only the zones and barriers listed in [`Zone_JSON.py`](flaskProject/parameters/Zone_JSON.py) are accepted.
 
 ## Reference
 
@@ -78,8 +95,14 @@ Set them as environment variables.
 | `MONGO_URI` | `mongodb://localhost:27017` | Database address |
 | `MONGO_DB` | `SmartStation` | Database name |
 | `MQTT_BROKER` | `test.mosquitto.org` | Broker. The sketches must use the same one |
-| `MQTT_PORT` | `1883` | Broker port |
+| `MQTT_PORT` | `1883`, with TLS `8883` | Broker port |
+| `MQTT_USERNAME`, `MQTT_PASSWORD` | none | Login on the broker |
+| `MQTT_TLS` | `0` | `1` encrypts the connection to the broker |
+| `MQTT_CA_FILE` | system's | Certificate of the authority that signed the broker's one |
+| `BEHIND_HTTPS_PROXY` | `0` | `1` if a proxy publishes the site over HTTPS. Never set it otherwise |
 | `MQTT_ENABLED` | `1` | `0` runs the website without MQTT |
+
+`/History/download` accepts `zone` and `period` (`day`, `week`, `month`, `all`). It returns the latest 20,000 readings; `page=2` returns the ones before.
 
 Run a single server process: each one has its own MQTT client and would store every measurement again.
 

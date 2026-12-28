@@ -4,16 +4,20 @@ import json
 import math
 import os
 import secrets
+import threading
+import time
 import uuid
 from datetime import datetime, timedelta, timezone
 
 import paho.mqtt.client as mqtt
 from flask import Flask, jsonify, request, render_template, redirect, session, url_for
+from werkzeug.middleware.proxy_fix import ProxyFix
 
 from parameters.MQTT_parameters import (
-    KEEP_ALIVE, MQTT_ALL_TOPIC, MQTT_BROKER, MQTT_ENABLED, MQTT_PORT, barrier_topic
+    KEEP_ALIVE, MQTT_ALL_TOPIC, MQTT_BROKER, MQTT_CA_FILE, MQTT_ENABLED, MQTT_PASSWORD, MQTT_PORT,
+    MQTT_TLS, MQTT_USERNAME, barrier_topic
 )
-from parameters.Zone_JSON import OUT_OF_ZONE, geo_zones
+from parameters.Zone_JSON import ZONE_NAMES, barriers as known_barriers, geo_zones
 from utils.utils import (
     CO2_LIMIT_PPM, air_quality_index, air_quality_level, barriers_collection, decode_message,
     handle_barrier_message, handle_sensor_message, requests_collection, zone_collection
@@ -55,8 +59,14 @@ def on_message(client, userdata, msg):
 mqtt_client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2)
 mqtt_client.on_connect = on_connect
 mqtt_client.on_message = on_message
+if MQTT_USERNAME:
+    mqtt_client.username_pw_set(MQTT_USERNAME, MQTT_PASSWORD)
+if MQTT_TLS:
+    mqtt_client.tls_set(ca_certs=MQTT_CA_FILE)
 
 if MQTT_ENABLED:
+    if not MQTT_USERNAME:
+        print("WARNING: MQTT_USERNAME is not set. On a broker without passwords anyone can move the barriers")
     # Runs in its own thread and keeps retrying if the broker is unreachable
     mqtt_client.connect_async(MQTT_BROKER, MQTT_PORT, KEEP_ALIVE)
     mqtt_client.loop_start()
@@ -66,6 +76,13 @@ if MQTT_ENABLED:
 app = Flask(__name__)
 app.config['SECRET_KEY'] = os.environ.get('SECRET_KEY') or secrets.token_hex(32)
 app.config['SESSION_COOKIE_SAMESITE'] = 'Lax'
+
+# The site is published over HTTPS by a proxy in front of this server. Only set
+# it if that is true: the address of the visitor is then taken from the proxy.
+if os.environ.get('BEHIND_HTTPS_PROXY') == '1':
+    app.config['SESSION_COOKIE_SECURE'] = True
+    app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1)
+
 app.config['ADMIN_USERNAME'] = os.environ.get('ADMIN_USERNAME', 'admin')
 app.config['ADMIN_PASSWORD'] = os.environ.get('ADMIN_PASSWORD', '')
 
@@ -99,6 +116,42 @@ def limits():
     return {'co2_limit': CO2_LIMIT_PPM}
 
 
+SESSION_DURATION = 8 * 3600  # seconds, then the operator logs in again
+LOGIN_ATTEMPTS = 5  # wrong passwords allowed to each address in LOGIN_WINDOW
+LOGIN_WINDOW = 300  # seconds
+login_attempts = {}  # address -> times of its latest attempts
+login_lock = threading.Lock()
+
+
+@app.before_request
+def expire_session():
+    # Checked here and not only by the browser, which could keep the cookie
+    if session.get('logged_in') and time.time() - session.get('login_time', 0) > SESSION_DURATION:
+        session.clear()
+
+
+@app.after_request
+def security_headers(response):
+    response.headers['X-Content-Type-Options'] = 'nosniff'
+    response.headers['X-Frame-Options'] = 'DENY'
+    return response
+
+
+def login_allowed(address):
+    """Record an attempt, or return False if the address has made too many."""
+    now = time.monotonic()
+    with login_lock:
+        for known in list(login_attempts):
+            login_attempts[known] = [at for at in login_attempts[known] if now - at < LOGIN_WINDOW]
+            if not login_attempts[known]:
+                del login_attempts[known]
+        attempts = login_attempts.setdefault(address, [])
+        if len(attempts) >= LOGIN_ATTEMPTS:
+            return False
+        attempts.append(now)
+        return True
+
+
 def login_required(api=False):
     """Pages redirect to the login form, API endpoints answer 401."""
     def decorator(view):
@@ -127,10 +180,17 @@ def format_measurement(doc):
     }
 
 
+def connected_barriers():
+    """The known barriers that have connected at least once."""
+    found = barriers_collection.find({'barrier_id': {'$in': list(known_barriers)}}).sort('barrier_id', 1)
+    # The zone in the database can be older than the one in the parameters
+    return [{**barrier, 'zone': known_barriers[barrier['barrier_id']]} for barrier in found]
+
+
 def latest_measurements():
     """Latest measurement of each zone, with the status of the zone's barriers."""
     pipeline = [
-        {'$match': {'zone': {'$nin': [OUT_OF_ZONE, None]}}},
+        {'$match': {'zone': {'$in': ZONE_NAMES}}},
         {'$sort': {'time': -1, '_id': -1}},
         {
             '$group': {
@@ -147,8 +207,8 @@ def latest_measurements():
 
     # A zone is open if at least one of its barriers is
     zone_open = {}
-    for barrier in barriers_collection.find():
-        name = barrier.get('zone')
+    for barrier in connected_barriers():
+        name = barrier['zone']
         zone_open[name] = zone_open.get(name, False) or bool(barrier.get('status'))
     for zone in zones:
         zone['status'] = zone_open.get(zone['zone'])  # None: no barrier known
@@ -283,16 +343,28 @@ def zone_history():
         total_pages=total_pages,
         total_entries=total_entries,
         page=page,
+        max_download=MAX_DOWNLOAD,
         # What every link of the page must keep
         view={'zone': zone, 'period': period, 'limit': limit,
               'sort_field': sort_field, 'sort_direction': sort_direction}
     )
 
 
+MAX_DOWNLOAD = 20000  # readings in one file
+
+
 @app.route('/History/download', methods=['GET'])
 def download_zone_history():
+    """Newest readings first, MAX_DOWNLOAD at a time: page=2 has the ones before."""
+    period = request.args.get('period', default='all')
+    if period not in PERIODS:
+        period = 'all'
+    page = max(1, min(request.args.get('page', default=1, type=int), 10 ** 6))
     try:
-        cursor = zone_collection.find().sort([('time', -1), ('_id', -1)])
+        cursor = (zone_collection.find(history_filter(request.args.get('zone', default=''), period))
+                  .sort([('time', -1), ('_id', -1)])
+                  .skip(MAX_DOWNLOAD * (page - 1))
+                  .limit(MAX_DOWNLOAD))
         return jsonify([{'_id': str(doc['_id']), **format_measurement(doc)} for doc in cursor])
     except Exception as e:
         return database_error(e, api=True)
@@ -359,6 +431,9 @@ def database_error(error, api=False):
 def login():
     message = None
     if request.method == 'POST':
+        if not login_allowed(request.remote_addr):
+            message = f"Too many attempts. Try again in {LOGIN_WINDOW // 60} minutes."
+            return render_template('login.html', message=message), 429
         username = request.form.get('username', '')
         password = request.form.get('password', '')
         expected = app.config['ADMIN_PASSWORD']
@@ -366,7 +441,11 @@ def login():
         if (expected
                 and hmac.compare_digest(username.encode(), app.config['ADMIN_USERNAME'].encode())
                 and hmac.compare_digest(password.encode(), expected.encode())):
+            with login_lock:
+                login_attempts.pop(request.remote_addr, None)
+            session.clear()
             session['logged_in'] = True
+            session['login_time'] = time.time()
             return redirect(url_for('control_panel'))
         message = "Invalid credentials. Please try again."
     return render_template('login.html', message=message)
@@ -382,7 +461,7 @@ def logout():
 @login_required()
 def control_panel():
     try:
-        barriers = list(barriers_collection.find().sort('barrier_id', 1))
+        barriers = connected_barriers()
         zones = sort_zones(latest_measurements(), 'air')
     except Exception as e:
         return database_error(e)
@@ -409,8 +488,7 @@ def control_barrier():
     id_request = str(uuid.uuid4())
     now = datetime.now(timezone.utc)
     try:
-        barrier = barriers_collection.find_one({'barrier_id': barrier_id})
-        if barrier is None:
+        if barrier_id not in known_barriers or not barriers_collection.find_one({'barrier_id': barrier_id}):
             return jsonify({'status': 'error', 'message': f'Unknown barrier {barrier_id}'}), 404
         if not mqtt_client.is_connected():
             return jsonify({'status': 'error', 'message': 'MQTT broker not connected'}), 503
@@ -428,7 +506,7 @@ def control_barrier():
     except Exception as e:
         return database_error(e, api=True)
 
-    mqtt_client.publish(barrier_topic(barrier['zone'], barrier_id), json.dumps({
+    mqtt_client.publish(barrier_topic(known_barriers[barrier_id], barrier_id), json.dumps({
         'id': 'Server',
         'type': 'command',
         'data': action,

@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 from pymongo import MongoClient
 
 from parameters.Database_parameters import db_name, db_uri
+from parameters.Zone_JSON import OUT_OF_ZONE, ZONE_NAMES, barriers
 
 # Without a database the pages show an error after 5 seconds, not after 30
 db = MongoClient(db_uri, serverSelectionTimeoutMS=5000)[db_name]
@@ -64,6 +65,9 @@ def handle_barrier_message(client, msg, data):
         print(f"Unrecognized barrier message on {msg.topic}")
         return
     zone, barrier_id = parsed
+    if barriers.get(barrier_id) != zone:
+        print(f"Unknown barrier {barrier_id!r} in zone {zone!r}: see parameters/Zone_JSON.py")
+        return
 
     # The barrier also reports its status on its own (at boot and when it
     # reconnects), so a status is valid without a matching request.
@@ -92,6 +96,9 @@ def handle_sensor_message(client, msg, data):
         print(f"Unrecognized measurement topic: {msg.topic}")
         return
     zone, device_id = parsed
+    if zone not in ZONE_NAMES and zone != OUT_OF_ZONE:
+        print(f"Unknown zone {zone!r}: see parameters/Zone_JSON.py")
+        return
 
     zone_collection.insert_one({
         'latitude': to_number(data.get('Latitude')),
