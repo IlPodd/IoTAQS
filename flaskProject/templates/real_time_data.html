@@ -26,18 +26,18 @@
             <th onclick="sortTable('Temperature')">Temperature <span id="Temperature-sort-indicator" class="sort-indicator"></span></th>
             <th onclick="sortTable('Humidity')">Humidity <span id="Humidity-sort-indicator" class="sort-indicator"></span></th>
             <th onclick="sortTable('status')">Status <span id="status-sort-indicator" class="sort-indicator"></span></th>
-            <th onclick="sortTable('time')">Last Update <span id="time-sort-indicator" class="sort-indicator"></span></th>
+            <th onclick="sortTable('time')">Last Update (UTC) <span id="time-sort-indicator" class="sort-indicator"></span></th>
         </tr>
     </thead>
     <tbody id="table-body">
         {% if zones %}
             {% for zone in zones %}
             <tr>
-                <td>{{ zone.zone or 'N/A' }}</td>
-                <td class="co2-value">{{ zone.sensors.get("AQM", 'N/A') }}</td>
-                <td class="aqm-value">N/A</td>
-                <td>{{ zone.sensors.get("Temperature", 'N/A') }}</td>
-                <td>{{ zone.sensors.get("Humidity", 'N/A') }}</td>
+                <td>{{ zone.zone | na }}</td>
+                <td>{{ zone.sensors.AQM | na }}</td>
+                <td>{{ zone.aqm_index | na }}</td>
+                <td>{{ zone.sensors.Temperature | na }}</td>
+                <td>{{ zone.sensors.Humidity | na }}</td>
                 <td>
                     {% if zone.status == True %}
                         Open
@@ -47,7 +47,7 @@
                         N/A
                     {% endif %}
                 </td>
-                <td>{{ zone.time if zone.time else 'N/A' }}</td>
+                <td>{{ zone.time | na }}</td>
             </tr>
             {% endfor %}
         {% else %}
@@ -59,29 +59,7 @@
 </table>
 
 <script>
-    const LEGAL_LIMIT_CO2_UGM3 = 9.82;  // Legal limit of CO2 in g/m3
-    function calculateAQM() {
-        const co2Elements = document.querySelectorAll('.co2-value');
-        co2Elements.forEach((element) => {
-            const co2Value = parseFloat(element.innerText);
-
-            if (!isNaN(co2Value)) {
-                // Calculate AQM
-                const aqm = (co2Value * 1.964 / LEGAL_LIMIT_CO2_UGM3) * 100;
-                // Update AQM value in the table
-                const aqmElement = element.parentElement.querySelector('.aqm-value');
-                aqmElement.innerText = aqm.toFixed(2);
-
-                // Update Action Suggested based on AQM (if applicable)
-                const actionSuggestedElement = element.parentElement.querySelector('.action-suggested');
-                if (actionSuggestedElement) {
-                    actionSuggestedElement.innerText = aqm > 100 ? 'Close' : 'None';
-                }
-            }
-        });
-    }
-
-    let currentSortField = 'AQM';
+    let currentSortField = 'zone';
     let currentSortOrder = 1; // 1 for ascending, -1 for descending
 
     function sortTable(field) {
@@ -114,30 +92,23 @@
             const tableBody = document.getElementById('table-body');
             tableBody.innerHTML = '';  // Clear existing rows
 
+            const show = value => value ?? 'N/A';
             zones.forEach(zone => {
-                const row = document.createElement('tr');
-                row.innerHTML = `
-                    <td>${zone.zone || 'N/A'}</td>
-                    <td class="co2-value">${zone.sensors?.AQM || 'N/A'}</td>
-                    <td class="aqm-value">N/A</td>
-                    <td>${zone.sensors?.Temperature || 'N/A'}</td>
-                    <td>${zone.sensors?.Humidity || 'N/A'}</td>
-                    <td>${
-                        zone.status === true ? 'Open' :
-                        zone.status === false ? 'Closed' :
-                        'N/A'
-                    }</td>
-                    <td>${zone.time ? new Date(zone.time).toLocaleString() : 'N/A'}</td>
-                `;
-                tableBody.appendChild(row);
+                const row = tableBody.insertRow();
+                // textContent, not innerHTML: zone names come from a public MQTT broker
+                [
+                    show(zone.zone),
+                    show(zone.sensors.AQM),
+                    show(zone.aqm_index),
+                    show(zone.sensors.Temperature),
+                    show(zone.sensors.Humidity),
+                    zone.status === null ? 'N/A' : zone.status ? 'Open' : 'Closed',
+                    show(zone.time)
+                ].forEach(value => { row.insertCell().textContent = value; });
             });
-
-            // Recalculate AQM after new data is fetched and rendered
-            calculateAQM();
         })
         .catch(error => console.error('Error fetching sorted data:', error));
     }
-    document.addEventListener('DOMContentLoaded', calculateAQM);
 
     // Download JSON data when the button is clicked
     function downloadJSON() {

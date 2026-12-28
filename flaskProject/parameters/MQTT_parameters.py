@@ -1,29 +1,18 @@
+import os
+
 # MQTT Settings
 KEEP_ALIVE = 60  # seconds
 
-MQTT_BROKER = "test.mosquitto.org"
-MQTT_PORT = 1883
+MQTT_ENABLED = os.environ.get("MQTT_ENABLED", "1") != "0"
+MQTT_BROKER = os.environ.get("MQTT_BROKER", "test.mosquitto.org")
+MQTT_PORT = int(os.environ.get("MQTT_PORT", "1883"))
 
-# -------BASE TOPIC-------------
-
+# Topics:
+#   IoTAQStation/Zones/{zone}/Devices/{device_id}    measurements
+#   IoTAQStation/Zones/{zone}/Barriers/{barrier_id}  commands and statuses
 MQTT_TOPIC_BASE = 'IoTAQStation'
 MQTT_ALL_TOPIC = MQTT_TOPIC_BASE + '/#'
-MQTT_RESPONSE_TOPIC = "IoTAQStation/Responses"
 
-# -------ZONE TOPICS-------------
 
-MQTT_TOPIC_ZONE = MQTT_TOPIC_BASE + '/Zones'
-
-# -------SENSORS TOPICS-------------
-
-MQTT_TOPIC_SENSORS_L = MQTT_TOPIC_BASE + '/Zones/'
-MQTT_TOPIC_SENSORS_R = '/Devices/'
-MQTT_SENSORS = MQTT_TOPIC_BASE + '/Devices/Device_id'
-MQTT_ALL_DEVICES = MQTT_TOPIC_BASE + '/Devices/#'
-MQTT_REQUEST_BROADCAST = MQTT_ALL_DEVICES
-
-# -------BARRIER TOPICS-------------
-MQTT_BARRIER_CONTROL = MQTT_TOPIC_BASE + '/Barriers'
-MQTT_BARRIER_CONTROL_L = MQTT_TOPIC_BASE + '/Zones/'
-MQTT_BARRIER_CONTROL_R = '/Barriers/'
-MQTT_BARRIER_STATUS = MQTT_BARRIER_CONTROL_L + '/+/Status'
+def barrier_topic(zone, barrier_id):
+    return f"{MQTT_TOPIC_BASE}/Zones/{zone}/Barriers/{barrier_id}"

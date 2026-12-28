@@ -11,6 +11,10 @@ DHT dht(DHTPIN, DHTTYPE);
 
 MQ135 mq135_sensor(A0); // MQ135 connected to analog pin A0
 boolean flag=false;
+
+// A position older than this is not sent: the device may have moved
+const unsigned long GPS_MAX_AGE = 10000; // milliseconds
+
 // Initialize GPS
 TinyGPSPlus gps;
 AltSoftSerial gpsSerial; // Automatically uses pins 8 (RX) and 9 (TX) for GPS
@@ -33,9 +37,9 @@ void loop() {
     while (gpsSerial.available() > 0) {
         gps.encode(gpsSerial.read());
     }
-    if (gps.location.isValid() & flag==false)
+    if (gps.location.isValid() && !flag)
     {
-      Serial.print("GPS position found!");
+      Serial.println("GPS position found!");
       flag= true;
     }
 
@@ -46,7 +50,7 @@ void loop() {
 
         if (command == "gps") {
             espSerial.println("<start>");
-            if (gps.location.isValid()) {
+            if (gps.location.isValid() && gps.location.age() < GPS_MAX_AGE) {
                 espSerial.println("lat:" + String(gps.location.lat(), 6));
                 espSerial.println("lng:" + String(gps.location.lng(), 6));
             } else {
@@ -68,6 +72,7 @@ void loop() {
         }
     }
 
-    delay(100); // Short delay to prevent overload
+    // No delay here: the GPS sends about 960 bytes per second and its receive
+    // buffer holds 80, so even a 100 ms pause loses data
 }
 
