@@ -1,31 +1,38 @@
 {% extends "base.html" %}
+{% from "macros.html" import zone_card %}
+
+{% set over = zones | selectattr('level', 'equalto', 'over') | list %}
+
+{% block title %}Home{% endblock %}
 
 {% block content %}
+<section class="band {{ 'over' if over else 'good' }}">
+    {% if not zones %}
+    <h1>Air quality, zone by zone</h1>
+    {% elif over %}
+    <h1>{{ over | length }} of {{ zones | length }} zones {{ 'is' if over | length == 1 else 'are' }} over the CO₂ limit</h1>
+    {% else %}
+    <h1>Every zone is within the CO₂ limit</h1>
+    {% endif %}
+    <p class="lead">A mobile station measures CO₂, temperature and humidity, and uses GPS to know which zone it is in. Here you can see the latest values, the zones on a map and how the air has changed over time.</p>
+</section>
 
-    <div class="text-center" style="margin-top: 2cm;">
-        <p>This service provides Air Quality information using an IoT approach.</p>
-        <p>Use the links below to explore different features of the system, including historical data, real-time data, and interactive maps of various zones.</p>
-
-        <div class="row">
-            <div class="col-md-4">
-                <a href="/History" class="text-decoration-none">
-                    <img src="{{ url_for('static', filename='history.jpg') }}" alt="Data History" class="img-fluid" style="width: 200px;">
-                    <h5>Data History</h5>
-                </a>
-            </div>
-            <div class="col-md-4">
-                <a href="/Maps" class="text-decoration-none">
-                    <img src="{{ url_for('static', filename='maps.jpg') }}" alt="Zones" class="img-fluid" style="width: 200px;">
-                    <h5>Zones</h5>
-                </a>
-            </div>
-            <div class="col-md-4">
-                <a href="/RealTime" class="text-decoration-none">
-                    <img src="{{ url_for('static', filename='real_time.jpg') }}" alt="Real-Time Data" class="img-fluid" style="width: 200px;">
-                    <h5>Real-Time Data</h5>
-                </a>
-            </div>
+<main class="content">
+    <div class="toolbar">
+        <h2>Latest readings</h2>
+        <div class="controls">
+            <a class="button" href="{{ url_for('visualize_zones') }}">Open the map</a>
+            <a class="button" href="{{ url_for('zone_history') }}">See the history</a>
         </div>
     </div>
-
+    {% if zones %}
+    <div class="cards">
+        {% for zone in zones %}
+        {{ zone_card(zone, url_for('real_time', zone=zone.zone)) }}
+        {% endfor %}
+    </div>
+    {% else %}
+    <p>There are no readings to show at the moment.</p>
+    {% endif %}
+</main>
 {% endblock %}

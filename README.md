@@ -4,20 +4,22 @@
 
 A portable device measures CO₂, temperature and humidity while GPS tells it which zone it is in. The readings travel over MQTT to a web app, where anyone can see the latest values and their history. When CO₂ in a zone passes the limit, the operator is warned and can close that zone's barrier from the browser.
 
-![Real-time page with the latest reading of each zone](docs/real_time.png)
+![Real-time page with the zone that has the worst air and the cards of all zones](docs/real_time.png)
 
 *Screenshots show sample data.*
 
 ## What it does
 
 - **Locates each reading.** The device downloads the list of zones and uses GPS to work out which one it is in.
-- **Shows the air quality live.** One page has the latest CO₂, index, temperature and humidity of every zone.
-- **Keeps the history.** Every reading is stored, can be sorted, and can be downloaded as JSON.
-- **Draws the zones on a map.** They are the same zones the device uses.
+- **Shows the air quality live.** Each zone has its latest CO₂, index, temperature and humidity, in green, yellow or red. The page updates by itself.
+- **Keeps the history.** Every reading is stored. Charts show how each zone changed over time, and all the data can be downloaded as JSON.
+- **Draws the zones on a map.** They are the same zones the device uses, colored by their latest reading.
 - **Controls the barriers remotely.** After logging in, the operator opens and closes them, and the page updates only when the barrier confirms.
-- **Warns about bad air.** If a zone is over the limit and its barrier is still open, the control panel shows an alert. The operator decides whether to close it.
+- **Warns about bad air.** If a zone is over the limit and its barrier is still open, the control panel shows a warning with a button to close it. The operator decides.
 
-![Control panel with the barriers and the suggested action for each zone](docs/control_panel.png)
+![Control panel with the warning, the barriers and the air quality of each zone](docs/control_panel.png)
+
+![History page with one chart per zone](docs/history.png)
 
 ## How it works
 
@@ -43,7 +45,7 @@ flowchart LR
 
 ### Air quality index
 
-The index is the CO₂ reading as a percentage of 1000 ppm, so 420 ppm gives 42. Above 100 the control panel suggests closing the barrier. The limit is `CO2_LIMIT_PPM` in [`utils.py`](flaskProject/utils/utils.py).
+The index is the CO₂ reading as a percentage of 1000 ppm, so 420 ppm gives 42. It is green below 80, yellow from 80 and red above 100, when the control panel suggests closing the barrier. The values are `CO2_LIMIT_PPM` and `NEAR_LIMIT_INDEX` in [`utils.py`](flaskProject/utils/utils.py).
 
 ## Get started
 

@@ -1,0 +1,17 @@
+{% set level_words = {'good': 'Good air', 'near': 'Near the limit', 'over': 'Over the limit', 'unknown': 'No reading'} %}
+
+{% macro barrier_word(status) %}{{ 'None' if status is none else 'Open' if status else 'Closed' }}{% endmacro %}
+
+{# Width of a bar that reaches 150 #}
+{% macro bar_width(index) %}{{ [(index or 0) / 1.5, 100] | min | round(1) }}%{% endmacro %}
+
+{% macro zone_card(zone, href, current=False) %}
+<a class="card {{ zone.level }}" href="{{ href }}" {% if current %}aria-current="true"{% endif %}>
+    <div class="top"><span>{{ zone.zone }}</span><span>{{ level_words[zone.level] }}</span></div>
+    <div class="value"><strong>{{ zone.aqm_index | whole }}</strong> {{ zone.sensors.AQM | whole }} ppm CO₂</div>
+    <div class="more">
+        {{ zone.sensors.Temperature | na }} °C, {{ zone.sensors.Humidity | na }}% humidity
+        <span>Barrier: {{ barrier_word(zone.status) }}</span>
+    </div>
+</a>
+{% endmacro %}
