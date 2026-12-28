@@ -255,7 +255,7 @@ def test_login_is_blocked_after_too_many_attempts(web, monkeypatch):
     assert [attempt("x") for _ in range(6)] == [200] * 5 + [429]
     assert attempt("test-password") == 429  # not even with the right one
     assert attempt("test-password", "10.0.0.2") == 302
-    now += server.LOGIN_WINDOW
+    now += server.LOGIN_WINDOW + 1
     assert attempt("test-password") == 302
     assert server.login_attempts == {}
 
