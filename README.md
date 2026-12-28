@@ -20,6 +20,10 @@ A portable device measures CO₂, temperature and humidity while GPS tells it wh
 
 ![Control panel with the warning, the barriers and the air quality of each zone](docs/control_panel.png)
 
+After someone presses the emergency button of a barrier, the operator is asked to check that the rescuers have passed:
+
+![Control panel after the emergency button of a barrier was pressed](docs/emergency_button.png)
+
 ![History page with one chart per zone](docs/history.png)
 
 ## How it works
