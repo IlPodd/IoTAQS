@@ -1,146 +1,97 @@
 {% extends "base.html" %}
+{% from "macros.html" import bar_width, level_words %}
+
+{% block title %}Control panel{% endblock %}
+
+{% block head %}
+<script src="{{ url_for('static', filename='live.js') }}" defer></script>
+<script src="{{ url_for('static', filename='control_panel.js') }}" defer></script>
+{% endblock %}
+
+{% macro names(zones) %}{{ zones | map(attribute='zone') | join(', ') }}{% endmacro %}
 
 {% block content %}
+<div id="live">
+    {% if unsafe %}
+    <section class="band over" id="warning">
+        <div class="split" style="align-items: center">
+            <div>
+                <h1>{{ names(unsafe) }} {{ 'is over the limit and its barrier is open' if unsafe | length == 1 else 'are over the limit with an open barrier' }}</h1>
+                <p class="lead">Closing the barrier is recommended.
+                    <span id="notified" hidden>Public entities have been notified.</span></p>
+            </div>
+            <div class="controls">
+                {% set unsafe_names = unsafe | map(attribute='zone') | list %}
+                {% set to_close = [] %}
+                {% for barrier in barriers if barrier.status and barrier.zone in unsafe_names %}{% set _ = to_close.append(barrier) %}{% endfor %}
+                {% for barrier in to_close %}
+                <button type="button" class="button large" data-barrier="{{ barrier.barrier_id }}" data-action="close">{{ 'Close the barrier' if to_close | length == 1 else 'Close ' ~ barrier.barrier_id }}</button>
+                {% endfor %}
+            </div>
+        </div>
+        {# Read by control_panel.js to send each notification once #}
+        <script type="application/json" id="unsafe">{{ unsafe | tojson }}</script>
+    </section>
+    {% elif over %}
+    <section class="band good">
+        <h1>No open barrier needs attention</h1>
+        <p class="lead">Over the limit, with no open barrier: {{ names(over) }}.</p>
+    </section>
+    {% elif zones %}
+    <section class="band good">
+        <h1>Every zone is within the limit</h1>
+    </section>
+    {% else %}
+    <section class="band unknown">
+        <h1>No readings yet</h1>
+    </section>
+    {% endif %}
 
-<h1>Control Panel</h1>
-<p>This page shows the status of all barriers and allows you to open/close them.</p>
+    <main class="content columns">
+        <section>
+            <h2>Barriers</h2>
+            <div class="stack">
+                {% for barrier in barriers %}
+                <article class="barrier" data-id="{{ barrier.barrier_id }}" data-state="{{ 'open' if barrier.status else 'closed' }}">
+                    <svg width="116" height="116" viewBox="0 -32 118 118" aria-hidden="true">
+                        <path d="M4 82h110" stroke="#87938d" stroke-width="3" stroke-linecap="round"/>
+                        <g class="arm">
+                            <rect x="18" y="37" width="88" height="10" rx="5" fill="#fff" stroke="#16211c" stroke-width="2"/>
+                            <path d="M42 38h12v8H42zM64 38h12v8H64zM86 38h12v8H86z" fill="#a3231a"/>
+                        </g>
+                        <rect x="14" y="32" width="20" height="50" rx="4" fill="#16211c"/>
+                        <circle cx="24" cy="42" r="4" fill="#fff"/>
+                    </svg>
+                    <div class="info">
+                        <h3>{{ barrier.zone }}</h3>
+                        <p class="id">{{ barrier.barrier_id }}</p>
+                        <p class="status" role="status">{{ 'Open' if barrier.status else 'Closed' }}</p>
+                        <p class="error" role="alert" hidden></p>
+                    </div>
+                    <div class="actions">
+                        <button type="button" class="button primary" data-barrier="{{ barrier.barrier_id }}" data-action="open" {% if barrier.status %}disabled{% endif %}>Open</button>
+                        <button type="button" class="button primary" data-barrier="{{ barrier.barrier_id }}" data-action="close" {% if not barrier.status %}disabled{% endif %}>Close</button>
+                    </div>
+                </article>
+                {% else %}
+                <p>No barrier has connected yet. Each one appears here the first time it goes online.</p>
+                {% endfor %}
+            </div>
+        </section>
 
-<table>
-    <thead>
-        <tr>
-            <th>Barrier ID</th>
-            <th>Status</th>
-            <th>Location</th>
-            <th>Action</th>
-        </tr>
-    </thead>
-    <tbody>
-        {% for barrier in barriers %}
-        <tr>
-            <td>{{ barrier.barrier_id }}</td>
-            <td>{{ 'Open' if barrier.status else 'Closed' }}</td>
-            <td>{{ barrier.zone }}</td>
-            <td>
-                <button class="barrier-button" data-barrier="{{ barrier.barrier_id }}" data-action="open">Open</button>
-                <button class="barrier-button" data-barrier="{{ barrier.barrier_id }}" data-action="close">Close</button>
-            </td>
-        </tr>
-        {% endfor %}
-    </tbody>
-</table>
-
-<table>
-    <thead>
-        <tr>
-            <th>Zone</th>
-            <th>CO₂ Reading (ppm)</th>
-            <th>Air Quality Index (AQM)</th>
-            <th>Action Suggested</th>
-            <th>Last Update (UTC)</th>
-            <th>Last Update Device</th>
-            <th>Status</th>
-        </tr>
-    </thead>
-    <tbody>
-        {% if zones %}
-            {% for zone in zones %}
-            <tr>
-                <td>{{ zone.zone }}</td>
-                <td>{{ zone.sensors.AQM | na }}</td>
-                <td>{{ zone.aqm_index | na }}</td>
-                <td>{{ 'N/A' if zone.aqm_index is none else 'Close' if zone.aqm_index > 100 else 'None' }}</td>
-                <td>{{ zone.time | na }}</td>
-                <td>{{ zone.DEVICE_ID | na }}</td>
-                <td>{{ 'N/A' if zone.status is none else 'Open' if zone.status else 'Closed' }}</td>
-            </tr>
-            {% endfor %}
-        {% else %}
-            <tr>
-                <td colspan="7">No entries found.</td>
-            </tr>
-        {% endif %}
-    </tbody>
-</table>
-
-<script>
-    const AQM_THRESHOLD = 100;
-    const enterpriseNotificationURL = "/notify"; // Mock endpoint on the server, can be any url like: www.vigilidelfuoco.it/alerts
-    const zones = {{ zones | tojson }};
-
-    // Every request of this page: an expired session goes back to the login form
-    function callServer(url, options) {
-        return fetch(url, options).then(response => {
-            if (response.status === 401) {
-                window.location = "{{ url_for('login') }}";
-            }
-            return response.json();
-        });
-    }
-
-    function postJSON(url, body) {
-        return callServer(url, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(body)
-        });
-    }
-
-    // Notify the public entities and warn the operator about zones that exceed
-    // the threshold while a barrier is still open
-    function checkZones() {
-        const unsafe = zones.filter(zone => zone.aqm_index > AQM_THRESHOLD && zone.status === true);
-        if (unsafe.length === 0) return;
-
-        unsafe.forEach(zone => {
-            postJSON(enterpriseNotificationURL, {
-                message: `Air Quality Index exceeds threshold: ${zone.aqm_index}`,
-                zone: zone.zone
-            }).catch(error => console.error('Error notifying enterprise:', error));
-        });
-        const list = unsafe.map(zone => `${zone.zone} (${zone.aqm_index})`).join(', ');
-        alert(`Warning: Air Quality Index exceeds the safe limit in: ${list}. Action recommended: Close barrier. Public entities have been warned`);
-    }
-
-    function controlBarrier(barrierId, action) {
-        postJSON('/control_barrier', { barrier_id: barrierId, action: action })
-            .then(data => {
-                if (data.status === "success") {
-                    pollBarrierStatus(data.request_id);
-                } else {
-                    alert('Failed to control barrier: ' + data.message);
-                }
-            })
-            .catch(error => {
-                console.error('Error:', error);
-                alert('Failed to control barrier.');
-            });
-    }
-
-    // Wait until the barrier confirms, then show the new state
-    function pollBarrierStatus(requestId, attemptsLeft = 10) {
-        setTimeout(() => {
-            callServer(`/check_barrier_status?request_id=${requestId}`)
-                .then(data => {
-                    if (data.status === "completed") {
-                        location.reload();
-                    } else if (attemptsLeft <= 1) {
-                        alert('Barrier control failed to confirm.');
-                    } else {
-                        pollBarrierStatus(requestId, attemptsLeft - 1);
-                    }
-                })
-                .catch(error => {
-                    console.error('Error checking barrier status:', error);
-                    alert('Barrier control failed to confirm.');
-                });
-        }, 1000);
-    }
-
-    document.querySelectorAll('.barrier-button').forEach(button => {
-        button.addEventListener('click', () => controlBarrier(button.dataset.barrier, button.dataset.action));
-    });
-    window.addEventListener('load', checkZones);
-    setInterval(() => location.reload(), 60000);
-</script>
-
+        <section>
+            <h2>Air quality by zone</h2>
+            <div class="stack">
+                {% for zone in zones %}
+                <div class="meter {{ zone.level }}">
+                    <div class="row"><strong>{{ zone.zone }}</strong><span><strong>{{ zone.aqm_index | whole }}</strong> <span>{{ level_words[zone.level] | lower }}</span></span></div>
+                    <div class="bar"><div style="width: {{ bar_width(zone.aqm_index) }}"></div></div>
+                    <p>{{ zone.sensors.AQM | whole }} ppm CO₂, {{ zone.time | when }} from {{ zone.DEVICE_ID | na }}</p>
+                </div>
+                {% endfor %}
+            </div>
+            {% if zones %}<p class="note">The black mark is the limit: 100, or {{ co2_limit }} ppm.</p>{% endif %}
+        </section>
+    </main>
+</div>
 {% endblock %}

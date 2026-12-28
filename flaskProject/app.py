@@ -5,7 +5,7 @@ import math
 import os
 import secrets
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import paho.mqtt.client as mqtt
 from flask import Flask, jsonify, request, render_template, redirect, session, url_for
@@ -15,8 +15,8 @@ from parameters.MQTT_parameters import (
 )
 from parameters.Zone_JSON import OUT_OF_ZONE, geo_zones
 from utils.utils import (
-    air_quality_index, barriers_collection, decode_message, handle_barrier_message,
-    handle_sensor_message, requests_collection, zone_collection
+    CO2_LIMIT_PPM, air_quality_index, air_quality_level, barriers_collection, decode_message,
+    handle_barrier_message, handle_sensor_message, requests_collection, zone_collection
 )
 
 """-----MQTT----"""
@@ -78,6 +78,27 @@ def na(value):
     return 'N/A' if value is None else value
 
 
+@app.template_filter('whole')
+def whole(value):
+    """A reading without decimals: they are noise for these sensors."""
+    return 'N/A' if value is None else round(value)
+
+
+@app.template_filter('when')
+def when(time):
+    """Stored UTC time, without the date if it is today's."""
+    if not isinstance(time, str):
+        return 'N/A'
+    date, _, clock = time.partition(' ')
+    today = datetime.now(timezone.utc).strftime('%Y-%m-%d')
+    return f"{clock[:5]} UTC" if date == today else f"{date} {clock[:5]} UTC"
+
+
+@app.context_processor
+def limits():
+    return {'co2_limit': CO2_LIMIT_PPM}
+
+
 def login_required(api=False):
     """Pages redirect to the login form, API endpoints answer 401."""
     def decorator(view):
@@ -95,12 +116,14 @@ def login_required(api=False):
 def format_measurement(doc):
     """Database document -> fields shown in the pages and in the downloads."""
     sensors = doc.get('sensors') or {}
+    index = air_quality_index(sensors.get('AQM'))
     return {
         'zone': doc.get('zone'),
         'time': doc.get('time'),
         'DEVICE_ID': doc.get('DEVICE_ID'),
         'sensors': {key: sensors.get(key) for key in ('AQM', 'Temperature', 'Humidity')},
-        'aqm_index': air_quality_index(sensors.get('AQM'))
+        'aqm_index': index,
+        'level': air_quality_level(index)
     }
 
 
@@ -139,7 +162,12 @@ def latest_measurements():
 @app.route('/index', methods=['GET'])
 @app.route('/', methods=['GET'])
 def home():
-    return render_template('home.html')
+    try:
+        zones = sort_zones(latest_measurements(), 'air')
+    except Exception as e:  # the page is still useful without the readings
+        print(f"Database error: {e}")
+        zones = []
+    return render_template('home.html', zones=zones)
 
 
 """--------ZONES------------"""
@@ -168,43 +196,96 @@ SORT_FIELDS = {
 }
 
 
+# Period -> (days shown, length of the time prefix that readings are averaged by).
+# Times are text: '2024-11-07 10:4' is ten minutes, '2024-11-07 10' is one hour.
+PERIODS = {
+    'day': (1, 15),
+    'week': (7, 13),
+    'month': (30, 10),
+    'all': (None, 10)
+}
+
+
+def history_filter(zone, period):
+    """MongoDB filter for a zone and a period, which ends at the latest reading."""
+    query = {'zone': zone} if zone else {}
+    days = PERIODS[period][0]
+    latest = zone_collection.find_one({'time': {'$type': 'string'}}, sort=[('time', -1)])
+    if days and latest:
+        start = datetime.strptime(latest['time'], '%Y-%m-%d %H:%M:%S') - timedelta(days=days)
+        query['time'] = {'$gte': start.strftime('%Y-%m-%d %H:%M:%S')}
+    return query
+
+
+def history_chart(query, period):
+    """Average index over time, as {zone: [[time, index], ...]}."""
+    pipeline = [
+        {'$match': {'$and': [query, {'sensors.AQM': {'$ne': None}, 'time': {'$type': 'string'}}]}},
+        {
+            '$group': {
+                '_id': {'zone': '$zone', 'time': {'$substr': ['$time', 0, PERIODS[period][1]]}},
+                'co2': {'$avg': '$sensors.AQM'}
+            }
+        },
+        {'$sort': {'_id.time': 1}}
+    ]
+    # Completes the prefix to a full time
+    template = '0000-00-00 00:00:00'
+    chart = {}
+    for doc in zone_collection.aggregate(pipeline):
+        index = air_quality_index(doc['co2'])
+        if index is not None:
+            time = doc['_id']['time']
+            chart.setdefault(str(doc['_id'].get('zone')), []).append([time + template[len(time):], index])
+    return dict(sorted(chart.items()))
+
+
 @app.route('/History', methods=['GET'])
 def zone_history():
     limit = request.args.get('limit', default=10, type=int)
     page = request.args.get('page', default=1, type=int)
-    sort_field = request.args.get('sort_field', default='zone')
-    sort_direction = request.args.get('sort_direction', default='asc')
+    zone = request.args.get('zone', default='')
+    period = request.args.get('period', default='day')
+    sort_field = request.args.get('sort_field', default='time')
+    sort_direction = request.args.get('sort_direction', default='desc')
+    if period not in PERIODS:
+        period = 'day'
     if sort_field not in SORT_FIELDS:
-        sort_field = 'zone'
+        sort_field = 'time'
     if sort_direction not in ('asc', 'desc'):
-        sort_direction = 'asc'
+        sort_direction = 'desc'
 
     try:
+        query = history_filter(zone, period)
         limit = max(1, min(limit, 100))
-        total_entries = zone_collection.count_documents({})
+        total_entries = zone_collection.count_documents(query)
         total_pages = max(1, math.ceil(total_entries / limit))
         page = max(1, min(page, total_pages))
 
         # '_id' makes the order total: without it rows with equal values can
         # repeat on, or disappear from, consecutive pages
         order = 1 if sort_direction == 'asc' else -1
-        cursor = (zone_collection.find()
+        cursor = (zone_collection.find(query)
                   .sort([(SORT_FIELDS[sort_field], order), ('_id', order)])
                   .skip(limit * (page - 1))
                   .limit(limit))
-        zones = [format_measurement(doc) for doc in cursor]
+        readings = [format_measurement(doc) for doc in cursor]
+        chart = history_chart(query, period)
+        zone_names = sorted(name for name in zone_collection.distinct('zone') if name)
     except Exception as e:
         return database_error(e)
 
     return render_template(
         'history.html',
-        zones=zones,
-        limit=limit,
-        page=page,
+        readings=readings,
+        chart=chart,
+        zone_names=zone_names,
         total_pages=total_pages,
         total_entries=total_entries,
-        sort_field=sort_field,
-        sort_direction=sort_direction
+        page=page,
+        # What every link of the page must keep
+        view={'zone': zone, 'period': period, 'limit': limit,
+              'sort_field': sort_field, 'sort_direction': sort_direction}
     )
 
 
@@ -220,13 +301,19 @@ def download_zone_history():
 """---------REAL TIME AIR QUALITY-------"""
 
 
-def sort_zones(zones, field, descending):
-    """Sort by a field of the page, always leaving missing values at the end."""
-    def value(zone):
-        if field in ('zone', 'time', 'status'):
-            return zone[field]
-        return zone['sensors']['AQM' if field == 'CO2' else field]
+# Order of the zones -> (value to sort by, descending)
+ZONE_ORDERS = {
+    'air': (lambda zone: zone['aqm_index'], True),
+    'zone': (lambda zone: zone['zone'].lower(), False),
+    'temperature': (lambda zone: zone['sensors']['Temperature'], True),
+    'humidity': (lambda zone: zone['sensors']['Humidity'], True),
+    'time': (lambda zone: zone['time'], True)
+}
 
+
+def sort_zones(zones, order):
+    """Sort the zones, always leaving missing values at the end."""
+    value, descending = ZONE_ORDERS[order]
     present = [zone for zone in zones if value(zone) is not None]
     missing = [zone for zone in zones if value(zone) is None]
     return sorted(present, key=value, reverse=descending) + missing
@@ -234,20 +321,19 @@ def sort_zones(zones, field, descending):
 
 @app.route('/RealTime', methods=['GET'])
 def real_time():
-    sort_field = request.args.get('sort_field', 'zone')
-    sort_order = request.args.get('sort_order', default=1, type=int)  # 1 ascending, -1 descending
-    if sort_field not in SORT_FIELDS and sort_field != 'status':
-        sort_field = 'zone'
-    is_ajax = request.headers.get('X-Requested-With') == 'XMLHttpRequest'
-
+    order = request.args.get('sort', 'air')
+    if order not in ZONE_ORDERS:
+        order = 'air'
     try:
-        zones = sort_zones(latest_measurements(), sort_field, sort_order == -1)
+        zones = latest_measurements()
     except Exception as e:
-        return database_error(e, api=is_ajax)
+        return database_error(e)
 
-    if is_ajax:
-        return jsonify({'zones': zones})
-    return render_template('real_time_data.html', zones=zones)
+    # The zone shown large: the one asked for, otherwise the one with the worst air
+    selected = next((zone for zone in zones if zone['zone'] == request.args.get('zone')), None)
+    if selected is None and zones:
+        selected = sort_zones(zones, 'air')[0]
+    return render_template('real_time_data.html', zones=sort_zones(zones, order), selected=selected, order=order)
 
 
 @app.route('/RealTime/download', methods=['GET'])
@@ -297,9 +383,18 @@ def logout():
 def control_panel():
     try:
         barriers = list(barriers_collection.find().sort('barrier_id', 1))
-        return render_template('control_panel.html', barriers=barriers, zones=latest_measurements())
+        zones = sort_zones(latest_measurements(), 'air')
     except Exception as e:
         return database_error(e)
+
+    over = [zone for zone in zones if zone['level'] == 'over']
+    return render_template(
+        'control_panel.html',
+        barriers=barriers,
+        zones=zones,
+        over=over,
+        unsafe=[zone for zone in over if zone['status']]  # a barrier is still open
+    )
 
 
 @app.route('/control_barrier', methods=['POST'])

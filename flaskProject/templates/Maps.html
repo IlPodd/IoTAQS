@@ -1,41 +1,26 @@
 {% extends "base.html" %}
 
+{% block title %}Map{% endblock %}
+
+{% block head %}
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.7.1/dist/leaflet.css">
+<script src="https://unpkg.com/leaflet@1.7.1/dist/leaflet.js" defer></script>
+<script src="{{ url_for('static', filename='map.js') }}" defer></script>
+{% endblock %}
+
 {% block content %}
+<main>
+    <div class="content toolbar" style="margin: 0; padding-block: 20px">
+        <h1>Zones</h1>
+        <div class="key">
+            <span class="level good">Good air</span>
+            <span class="level near">Near the limit</span>
+            <span class="level over">Over the limit</span>
+            <span class="level unknown">No reading</span>
+        </div>
+    </div>
     <div id="map"></div>
-    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.7.1/dist/leaflet.css" />
-    <script src="https://unpkg.com/leaflet@1.7.1/dist/leaflet.js"></script>
-    <style>
-        #map {
-            height: 100vh;
-            width: 100%;
-        }
-    </style>
-
-    <script>
-        // Initialize the map and set its view to the first location
-        const map = L.map('map').setView([39.228440, 9.109700], 16);
-
-        // Add OpenStreetMap tiles
-        L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-            maxZoom: 19,
-            attribution: '© OpenStreetMap'
-        }).addTo(map);
-
-        // Same data the device downloads: [latitude, longitude, half width in degrees, name]
-        const geoZones = {{ zones | tojson }};
-
-        geoZones.forEach(([lat, lon, halfWidth, name]) => {
-            const popupContent = `<b>${name}</b><br>Latitude: ${lat}<br>Longitude: ${lon}<br>`;
-
-            // Add a marker at the center of the zone
-            L.marker([lat, lon]).addTo(map).bindPopup(popupContent);
-
-            // Draw the area in which the device considers itself inside the zone
-            L.rectangle([[lat - halfWidth, lon - halfWidth], [lat + halfWidth, lon + halfWidth]], {
-                color: 'blue',
-                fillColor: '#30a0ff',
-                fillOpacity: 0.2
-            }).addTo(map).bindPopup(popupContent);
-        });
-    </script>
+    {# Same data the device downloads: [latitude, longitude, half width in degrees, name] #}
+    <script type="application/json" id="zones">{{ zones | tojson }}</script>
+</main>
 {% endblock %}

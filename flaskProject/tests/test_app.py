@@ -1,10 +1,11 @@
 import json
+import re
 from types import SimpleNamespace
 
 import pytest
 
 import app as server
-from utils.utils import air_quality_index
+from utils.utils import air_quality_index, air_quality_level
 
 BARRIER_TOPIC = "IoTAQStation/Zones/Parchetto/Barriers/Barrier_001"
 
@@ -67,19 +68,82 @@ def test_real_time_keeps_only_the_latest_measurement(web, broker):
     assert [z["aqm_index"] for z in web.get("/RealTime/download").json] == [90]
 
 
-@pytest.mark.parametrize("field", ["CO2", "AQM"])
-def test_sort_puts_missing_values_last(web, broker, field):
+def test_zones_are_sorted_with_missing_values_last(web, broker):
     for zone, value in [("A", 900), ("B", None), ("C", 0), ("D", 500)]:
         measure(broker, zone, AQM=value)
 
-    def order(direction):
-        response = web.get(f"/RealTime?sort_field={field}&sort_order={direction}",
-                           headers={"X-Requested-With": "XMLHttpRequest"})
-        return "".join(z["zone"] for z in response.json["zones"])
+    def order(sort):
+        page = web.get(f"/RealTime?sort={sort}").text
+        return "".join(re.findall(r'class="top"><span>(\w)</span>', page))
 
-    assert order(1) == "CDAB"
-    assert order(-1) == "ADCB"
-    assert web.get("/RealTime?sort_order=abc&sort_field=abc").status_code == 200
+    assert order("air") == "ADCB"
+    assert order("zone") == "ABCD"
+    assert order("unknown") == "ADCB"
+
+
+def test_real_time_shows_the_worst_zone_or_the_one_asked_for(web, broker):
+    measure(broker, "Parchetto", AQM=1240)
+    measure(broker, "Biblioteca", AQM=450)
+    assert "Parchetto is over the CO₂ limit" in web.get("/RealTime").text
+    assert "Biblioteca has good air" in web.get("/RealTime?zone=Biblioteca").text
+    assert "Parchetto is over" in web.get("/RealTime?zone=nowhere").text
+
+
+@pytest.mark.parametrize("ppm, level", [(None, "unknown"), (799, "good"), (800, "near"), (1000, "near"), (1001, "over")])
+def test_air_quality_levels(ppm, level):
+    assert air_quality_level(air_quality_index(ppm)) == level
+
+
+def test_warning_only_while_a_barrier_is_open(admin, broker):
+    measure(broker, "Parchetto", AQM=1240)
+    assert 'id="warning"' not in admin.get("/control_panel").text
+    barrier_says(broker, "open")
+    assert 'id="warning"' in admin.get("/control_panel").text
+    barrier_says(broker, "close")
+    assert 'id="warning"' not in admin.get("/control_panel").text
+
+
+def store(db, zone, time, co2):
+    db["Zone"].insert_one({"zone": zone, "time": time, "DEVICE_ID": "ID_01",
+                           "sensors": {"AQM": co2, "Temperature": 20, "Humidity": 40}})
+
+
+def history_chart(page):
+    data = re.search(r'id="chart-data">(.*?)</script>', page, re.S)
+    return json.loads(data[1])["zones"] if data else {}
+
+
+def test_history_chart_averages_and_skips_missing_readings(web, db):
+    store(db, "A", "2024-11-07 10:41:00", 400)
+    store(db, "A", "2024-11-07 10:48:00", 600)
+    store(db, "A", "2024-11-07 10:49:00", None)
+    store(db, "A", "2024-11-07 11:00:00", 700)
+    assert history_chart(web.get("/History").text) == {
+        "A": [["2024-11-07 10:40:00", 50], ["2024-11-07 11:00:00", 70]]}
+
+
+def test_history_filters(web, db):
+    store(db, "A", "2024-11-07 10:00:00", 400)
+    store(db, "B", "2024-11-07 10:00:00", 400)
+    store(db, "A", "2024-10-01 10:00:00", 400)
+
+    def total(query):
+        return int(re.search(r"(\d+) readings", web.get("/History?" + query).text)[1])
+
+    assert total("") == 2
+    assert total("period=all") == 3
+    assert total("period=all&zone=A") == 2
+    assert total("zone=nowhere") == 0
+    assert total("period=x&sort_field=x&sort_direction=x&limit=x&page=x") == 2
+
+
+def test_history_links_keep_the_filters(web, db):
+    for minute in range(3):
+        store(db, "A", f"2024-11-07 10:0{minute}:00", 400)
+    page = web.get("/History?zone=A&period=all&limit=1&page=2").text
+    links = re.findall(r'href="(/History\?[^"]*)"', page)
+    assert len(links) == 10  # six headers, four page buttons
+    assert all("zone=A" in link and "period=all" in link and "limit=1" in link for link in links)
 
 
 def test_history_download_has_the_time(web, broker):
