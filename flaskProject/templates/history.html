@@ -1,170 +1,100 @@
 {% extends "base.html" %}
+{% from "macros.html" import level_words %}
+
+{% block title %}History{% endblock %}
+
+{% block head %}<script src="{{ url_for('static', filename='history.js') }}" defer></script>{% endblock %}
+
+{% macro link(changes) %}{{ url_for('zone_history', **dict(view, **changes)) }}{% endmacro %}
+
+{% macro sort_header(field, label) %}
+{% set active = view.sort_field == field %}
+<th {% if active %}aria-sort="{{ 'ascending' if view.sort_direction == 'asc' else 'descending' }}"{% endif %}>
+    <a href="{{ link({'sort_field': field, 'sort_direction': 'desc' if active and view.sort_direction == 'asc' else 'asc'}) }}">{{ label }}{% if active %}&nbsp;{{ '▲' if view.sort_direction == 'asc' else '▼' }}{% endif %}</a>
+</th>
+{% endmacro %}
 
 {% block content %}
+<main class="content">
+    <div class="toolbar">
+        <h1>History</h1>
+        <a class="button" href="{{ url_for('download_zone_history') }}" download="zone_history_data.json">Download all as JSON</a>
+    </div>
 
-<h1>Zone History</h1>
-<button onclick="downloadHistoryJSON()">Download JSON</button>
-<form method="get" action="{{ url_for('zone_history') }}">
-    <label for="limit">Number of entries to display:</label>
-    <input type="number" id="limit" name="limit" min="1" max="100" value="{{ limit }}">
-    <button type="submit">Apply</button>
-    <input type="hidden" name="page" value="{{ page }}">
-    <input type="hidden" name="sort_field" value="{{ sort_field }}">
-    <input type="hidden" name="sort_direction" value="{{ sort_direction }}">
-</form>
-<style>
-    th a {
-        color: inherit;
-        text-decoration: none;
-        display: block;
-        width: 100%;
-    }
-    th a:hover {
-        text-decoration: underline;
-    }
-    .asc::after {
-        content: " \25B2"; /* Up arrow */
-    }
-    .desc::after {
-        content: " \25BC"; /* Down arrow */
-    }
-</style>
-<table>
-    <thead>
-        <tr>
-            <th>
-                <a href="{{ url_for('zone_history', sort_field='zone', sort_direction='asc' if sort_field != 'zone' or sort_direction == 'desc' else 'desc', limit=limit, page=1) }}">
-                    Zone{% if sort_field == 'zone' %}<span class="{{ sort_direction }}"></span>{% endif %}
-                </a>
-            </th>
-            <th>
-                <a href="{{ url_for('zone_history', sort_field='CO2', sort_direction='asc' if sort_field != 'CO2' or sort_direction == 'desc' else 'desc', limit=limit, page=1) }}">
-                    CO₂ Reading (ppm) {% if sort_field == 'CO2' %}<span class="{{ sort_direction }}"></span>{% endif %}
-                </a>
-            </th>
-            <th>
-                <a href="{{ url_for('zone_history', sort_field='AQM', sort_direction='asc' if sort_field != 'AQM' or sort_direction == 'desc' else 'desc', limit=limit, page=1) }}">
-                    Air Quality Index (AQM) {% if sort_field == 'AQM' %}<span class="{{ sort_direction }}"></span>{% endif %}
-                </a>
-            </th>
-            <th>
-                <a href="{{ url_for('zone_history', sort_field='time', sort_direction='asc' if sort_field != 'time' or sort_direction == 'desc' else 'desc', limit=limit, page=1) }}">
-                    Reading Timestamp (UTC){% if sort_field == 'time' %}<span class="{{ sort_direction }}"></span>{% endif %}
-                </a>
-            </th>
-            <th>
-                <a href="{{ url_for('zone_history', sort_field='Temperature', sort_direction='asc' if sort_field != 'Temperature' or sort_direction == 'desc' else 'desc', limit=limit, page=1) }}">
-                    Temperature (°C){% if sort_field == 'Temperature' %}<span class="{{ sort_direction }}"></span>{% endif %}
-                </a>
-            </th>
-            <th>
-                <a href="{{ url_for('zone_history', sort_field='Humidity', sort_direction='asc' if sort_field != 'Humidity' or sort_direction == 'desc' else 'desc', limit=limit, page=1) }}">
-                    Humidity (%){% if sort_field == 'Humidity' %}<span class="{{ sort_direction }}"></span>{% endif %}
-                </a>
-            </th>
-        </tr>
-    </thead>
-    <tbody>
-        {% if zones %}
-            {% for zone in zones %}
-            <tr>
-                <td>{{ zone.zone | na }}</td>
-                <td>{{ zone.sensors.AQM | na }}</td>
-                <td>{{ zone.aqm_index | na }}</td>
-                <td>{{ zone.time | na }}</td>
-                <td>{{ zone.sensors.Temperature | na }}</td>
-                <td>{{ zone.sensors.Humidity | na }}</td>
-            </tr>
-            {% endfor %}
-        {% else %}
-            <tr>
-                <td colspan="6">No entries found.</td>
-            </tr>
-        {% endif %}
-    </tbody>
-</table>
+    <form method="get" class="controls" id="filters">
+        <label class="field">Period
+            <select name="period">
+                {% for value, label in [('day', 'Last 24 hours'), ('week', 'Last 7 days'), ('month', 'Last 30 days'), ('all', 'All time')] %}
+                <option value="{{ value }}" {% if value == view.period %}selected{% endif %}>{{ label }}</option>
+                {% endfor %}
+            </select>
+        </label>
+        <label class="field">Zone
+            <select name="zone">
+                <option value="">All zones</option>
+                {% for name in zone_names %}
+                <option value="{{ name }}" {% if name == view.zone %}selected{% endif %}>{{ 'Outside every zone' if name == 'out' else name }}</option>
+                {% endfor %}
+            </select>
+        </label>
+        <label class="field">Rows per page
+            <input type="number" name="limit" min="1" max="100" value="{{ view.limit }}">
+        </label>
+        <input type="hidden" name="sort_field" value="{{ view.sort_field }}">
+        <input type="hidden" name="sort_direction" value="{{ view.sort_direction }}">
+        <button type="submit" class="button primary">Apply</button>
+    </form>
+    <p class="note">Periods end at the latest reading. Times are UTC.</p>
 
-<!-- Pagination Controls -->
-<div class="pagination">
-    {% if page > 1 %}
-        <a href="{{ url_for('zone_history', page=1, limit=limit, sort_field=sort_field, sort_direction=sort_direction) }}">&laquo; First</a>
-        <a href="{{ url_for('zone_history', page=page-1, limit=limit, sort_field=sort_field, sort_direction=sort_direction) }}">Previous</a>
-    {% else %}
-        <span class="disabled">&laquo; First</span>
-        <span class="disabled">Previous</span>
+    {% if chart %}
+    <div class="charts" id="charts"></div>
+    <script type="application/json" id="chart-data">{{ {'zones': chart, 'period': view.period} | tojson }}</script>
     {% endif %}
 
-    <!-- Page number links -->
-    {% set max_display_pages = 5 %}
-    {% set start_page = page - (max_display_pages // 2) %}
-    {% set end_page = page + (max_display_pages // 2) %}
+    <div class="toolbar">
+        <h2>Readings</h2>
+    </div>
+    <div class="scroll" tabindex="0" role="region" aria-label="Readings">
+        <table>
+            <thead>
+                <tr>
+                    {{ sort_header('time', 'Time (UTC)') }}
+                    {{ sort_header('zone', 'Zone') }}
+                    {{ sort_header('AQM', 'Air quality index') }}
+                    {{ sort_header('CO2', 'CO₂ (ppm)') }}
+                    {{ sort_header('Temperature', 'Temperature (°C)') }}
+                    {{ sort_header('Humidity', 'Humidity (%)') }}
+                </tr>
+            </thead>
+            <tbody>
+                {% for reading in readings %}
+                <tr>
+                    <td>{{ reading.time | na }}</td>
+                    <td>{{ reading.zone | na }}</td>
+                    <td><span class="level {{ reading.level }}">{{ reading.aqm_index | whole }}{% if reading.level != 'unknown' %}, {{ level_words[reading.level] | lower }}{% endif %}</span></td>
+                    <td>{{ reading.sensors.AQM | na }}</td>
+                    <td>{{ reading.sensors.Temperature | na }}</td>
+                    <td>{{ reading.sensors.Humidity | na }}</td>
+                </tr>
+                {% else %}
+                <tr><td colspan="6">No readings for this zone and period.</td></tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
 
-    {% if start_page < 1 %}
-        {% set end_page = end_page + (1 - start_page) %}
-        {% set start_page = 1 %}
-    {% endif %}
-
-    {% if end_page > total_pages %}
-        {% set start_page = start_page - (end_page - total_pages) %}
-        {% set end_page = total_pages %}
-        {% if start_page < 1 %}
-            {% set start_page = 1 %}
-        {% endif %}
-    {% endif %}
-
-    {% if start_page > 1 %}
-        <a href="{{ url_for('zone_history', page=1, limit=limit, sort_field=sort_field, sort_direction=sort_direction) }}">1</a>
-        {% if start_page > 2 %}
-            <span>...</span>
-        {% endif %}
-    {% endif %}
-
-    {% for p in range(start_page, end_page + 1) %}
-        {% if p == page %}
-            <span class="current">{{ p }}</span>
-        {% else %}
-            <a href="{{ url_for('zone_history', page=p, limit=limit, sort_field=sort_field, sort_direction=sort_direction) }}">{{ p }}</a>
-        {% endif %}
-    {% endfor %}
-
-    {% if end_page < total_pages %}
-        {% if end_page < total_pages - 1 %}
-            <span>...</span>
-        {% endif %}
-        <a href="{{ url_for('zone_history', page=total_pages, limit=limit, sort_field=sort_field, sort_direction=sort_direction) }}">{{ total_pages }}</a>
-    {% endif %}
-
-    {% if page < total_pages %}
-        <a href="{{ url_for('zone_history', page=page+1, limit=limit, sort_field=sort_field, sort_direction=sort_direction)}}">Next</a>
-        <a href="{{ url_for('zone_history', page=total_pages, limit=limit, sort_field=sort_field, sort_direction=sort_direction) }}">Last &raquo;</a>
-    {% else %}
-        <span class="disabled">Next</span>
-        <span class="disabled">Last &raquo;</span>
-    {% endif %}
-</div>
-
-<p>Showing page {{ page }} of {{ total_pages }} (Total entries: {{ total_entries }})</p>
-
-<script>
-    function downloadHistoryJSON() {
-        fetch('/History/download')
-            .then(response => response.json())
-            .then(data => {
-                const dataStr = JSON.stringify(data, null, 2);
-                const blob = new Blob([dataStr], { type: "application/json" });
-                const url = URL.createObjectURL(blob);
-
-                const downloadLink = document.createElement("a");
-                downloadLink.href = url;
-                downloadLink.download = "zone_history_data.json";
-                document.body.appendChild(downloadLink);
-                downloadLink.click();
-                document.body.removeChild(downloadLink);
-
-                URL.revokeObjectURL(url);
-            })
-            .catch(error => console.error('Error downloading JSON:', error));
-    }
-</script>
-
+    <nav class="pagination" aria-label="Pages">
+        <span>Page {{ page }} of {{ total_pages }}, {{ total_entries }} readings</span>
+        <div>
+            {% if page > 1 %}
+            <a class="button" href="{{ link({'page': 1}) }}">First</a>
+            <a class="button" href="{{ link({'page': page - 1}) }}">Previous</a>
+            {% endif %}
+            {% if page < total_pages %}
+            <a class="button" href="{{ link({'page': page + 1}) }}">Next</a>
+            <a class="button" href="{{ link({'page': total_pages}) }}">Last</a>
+            {% endif %}
+        </div>
+    </nav>
+</main>
 {% endblock %}

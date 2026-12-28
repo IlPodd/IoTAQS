@@ -110,9 +110,9 @@ position. Both NodeMCU sketches print messages on the Serial Monitor at
 7. CHECK THAT IT WORKS
 ----------------------
 
-  - Zones page: the map shows your zones.
-  - Data in Real Time page: a row appears for the zone the device is in.
-    Outside every zone, measurements appear only in Data History, as "out".
+  - Map page: your zones are shown, colored by their latest reading.
+  - Real time page: a card appears for the zone the device is in. Outside
+    every zone, measurements appear only in History, as "out".
   - Control panel: the barrier appears after its first connection. Press
     Open or Close and check that it moves and that its status changes.
 
