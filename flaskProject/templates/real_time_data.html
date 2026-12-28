@@ -1,136 +1,69 @@
 {% extends "base.html" %}
+{% from "macros.html" import zone_card, barrier_word, bar_width, level_words %}
+
+{% block title %}Real time{% endblock %}
+
+{% block head %}<script src="{{ url_for('static', filename='live.js') }}" defer></script>{% endblock %}
 
 {% block content %}
+<div id="live">
+    {% if selected %}
+    <section class="band hero {{ selected.level }}">
+        <div class="split">
+            <div>
+                <p class="state">{{ level_words[selected.level] }}</p>
+                <h1>{{ selected.zone }} {{ {'good': 'has good air', 'near': 'is close to the CO₂ limit', 'over': 'is over the CO₂ limit', 'unknown': 'has no CO₂ reading'}[selected.level] }}</h1>
+                <dl class="facts">
+                    <div><dt>Temperature</dt><dd>{{ selected.sensors.Temperature | na }} °C</dd></div>
+                    <div><dt>Humidity</dt><dd>{{ selected.sensors.Humidity | na }}%</dd></div>
+                    <div><dt>Barrier</dt><dd>{{ barrier_word(selected.status) }}</dd></div>
+                    <div><dt>Last reading</dt><dd>{{ selected.time | when }}</dd></div>
+                </dl>
+            </div>
+            <div>
+                <p class="figure">{{ selected.aqm_index | whole }}</p>
+                <p>Air quality index, {{ selected.sensors.AQM | whole }} ppm CO₂</p>
+            </div>
+        </div>
+        <div class="scale">
+            <div class="bar"><div style="width: {{ bar_width(selected.aqm_index) }}"></div></div>
+            <div class="limit"></div>
+            <p>Limit 100 ({{ co2_limit }} ppm)</p>
+        </div>
+    </section>
+    {% else %}
+    <section class="band unknown">
+        <h1>No readings yet</h1>
+        <p class="lead">Zones appear here as soon as the station sends its first measurement from inside one of them.</p>
+    </section>
+    {% endif %}
 
-<style>
-    th {
-        cursor: pointer;
-    }
-    th.active {
-        text-decoration: underline;
-        font-weight: bold;
-    }
-    th span.sort-indicator {
-        display: inline-block;
-        margin-left: 5px;
-    }
-</style>
-
-<button onclick="downloadJSON()">Download JSON</button>
-<table>
-    <thead>
-        <tr>
-            <th onclick="sortTable('zone')">Zone <span id="zone-sort-indicator" class="sort-indicator"></span></th>
-            <th onclick="sortTable('CO2')">CO₂ Reading (ppm) <span id="CO2-sort-indicator" class="sort-indicator"></span></th>
-            <th onclick="sortTable('AQM')">Air Quality Index (AQM) <span id="AQM-sort-indicator" class="sort-indicator"></span></th>
-            <th onclick="sortTable('Temperature')">Temperature <span id="Temperature-sort-indicator" class="sort-indicator"></span></th>
-            <th onclick="sortTable('Humidity')">Humidity <span id="Humidity-sort-indicator" class="sort-indicator"></span></th>
-            <th onclick="sortTable('status')">Status <span id="status-sort-indicator" class="sort-indicator"></span></th>
-            <th onclick="sortTable('time')">Last Update (UTC) <span id="time-sort-indicator" class="sort-indicator"></span></th>
-        </tr>
-    </thead>
-    <tbody id="table-body">
-        {% if zones %}
+    {% if zones %}
+    <main class="content">
+        <div class="toolbar">
+            <h2>All zones</h2>
+            <div class="controls">
+                <form method="get" class="controls">
+                    {% if request.args.zone %}<input type="hidden" name="zone" value="{{ request.args.zone }}">{% endif %}
+                    <label class="field">Sort by
+                        <select name="sort" id="sort" onchange="this.form.submit()">
+                            {% for value, label in [('air', 'Worst air first'), ('zone', 'Zone name'), ('temperature', 'Temperature'), ('humidity', 'Humidity'), ('time', 'Last reading')] %}
+                            <option value="{{ value }}" {% if value == order %}selected{% endif %}>{{ label }}</option>
+                            {% endfor %}
+                        </select>
+                    </label>
+                    <noscript><button class="button">Apply</button></noscript>
+                </form>
+                <a class="button" href="{{ url_for('download_real_time_data') }}" download="real_time_data.json">Download JSON</a>
+            </div>
+        </div>
+        <div class="cards">
             {% for zone in zones %}
-            <tr>
-                <td>{{ zone.zone | na }}</td>
-                <td>{{ zone.sensors.AQM | na }}</td>
-                <td>{{ zone.aqm_index | na }}</td>
-                <td>{{ zone.sensors.Temperature | na }}</td>
-                <td>{{ zone.sensors.Humidity | na }}</td>
-                <td>
-                    {% if zone.status == True %}
-                        Open
-                    {% elif zone.status == False %}
-                        Closed
-                    {% else %}
-                        N/A
-                    {% endif %}
-                </td>
-                <td>{{ zone.time | na }}</td>
-            </tr>
+            {{ zone_card(zone, url_for('real_time', zone=zone.zone, sort=order), zone.zone == selected.zone) }}
             {% endfor %}
-        {% else %}
-            <tr>
-                <td colspan="7">No entries found.</td>
-            </tr>
-        {% endif %}
-    </tbody>
-</table>
-
-<script>
-    let currentSortField = 'zone';
-    let currentSortOrder = 1; // 1 for ascending, -1 for descending
-
-    function sortTable(field) {
-        // Toggle the sort order if the same field is clicked; otherwise, reset to ascending
-        if (currentSortField === field) {
-            currentSortOrder = -currentSortOrder;
-        } else {
-            currentSortField = field;
-            currentSortOrder = 1;
-        }
-
-        // Clear all sort indicators and active classes
-        document.querySelectorAll("th").forEach(th => {
-            th.classList.remove("active");
-            th.querySelector(".sort-indicator").textContent = '';
-        });
-
-        // Set the active class and sort indicator for the current field
-        const indicator = document.getElementById(`${field}-sort-indicator`);
-        document.querySelector(`th[onclick="sortTable('${field}')"]`).classList.add("active");
-        indicator.textContent = currentSortOrder === 1 ? '▲' : '▼';
-
-        // Send AJAX request to fetch sorted data
-        fetch(`/RealTime?sort_field=${currentSortField}&sort_order=${currentSortOrder}`, {
-            headers: { "X-Requested-With": "XMLHttpRequest" }
-        })
-        .then(response => response.json())
-        .then(data => {
-            const zones = data.zones;
-            const tableBody = document.getElementById('table-body');
-            tableBody.innerHTML = '';  // Clear existing rows
-
-            const show = value => value ?? 'N/A';
-            zones.forEach(zone => {
-                const row = tableBody.insertRow();
-                // textContent, not innerHTML: zone names come from a public MQTT broker
-                [
-                    show(zone.zone),
-                    show(zone.sensors.AQM),
-                    show(zone.aqm_index),
-                    show(zone.sensors.Temperature),
-                    show(zone.sensors.Humidity),
-                    zone.status === null ? 'N/A' : zone.status ? 'Open' : 'Closed',
-                    show(zone.time)
-                ].forEach(value => { row.insertCell().textContent = value; });
-            });
-        })
-        .catch(error => console.error('Error fetching sorted data:', error));
-    }
-
-    // Download JSON data when the button is clicked
-    function downloadJSON() {
-        fetch('/RealTime/download')
-            .then(response => response.json())
-            .then(data => {
-                const dataStr = JSON.stringify(data, null, 2);
-                const blob = new Blob([dataStr], { type: "application/json" });
-                const url = URL.createObjectURL(blob);
-
-                const downloadLink = document.createElement("a");
-                downloadLink.href = url;
-                downloadLink.download = "real_time_data.json";
-                document.body.appendChild(downloadLink);
-                downloadLink.click();
-                document.body.removeChild(downloadLink);
-
-                // Clean up the URL object
-                URL.revokeObjectURL(url);
-            })
-            .catch(error => console.error('Error downloading JSON:', error));
-    }
-</script>
-
+        </div>
+        <p class="note">Updates every 10 seconds.</p>
+    </main>
+    {% endif %}
+</div>
 {% endblock %}

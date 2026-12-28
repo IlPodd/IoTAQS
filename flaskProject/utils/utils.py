@@ -5,13 +5,16 @@ from pymongo import MongoClient
 
 from parameters.Database_parameters import db_name, db_uri
 
-db = MongoClient(db_uri)[db_name]
+# Without a database the pages show an error after 5 seconds, not after 30
+db = MongoClient(db_uri, serverSelectionTimeoutMS=5000)[db_name]
 barriers_collection = db['barriers']
 zone_collection = db['Zone']
 requests_collection = db['requests']
 
 # CO2 concentration that corresponds to an air quality index of 100
 CO2_LIMIT_PPM = 1000
+# Index from which the air is shown as close to the limit
+NEAR_LIMIT_INDEX = 80
 
 
 def air_quality_index(co2_ppm):
@@ -20,6 +23,15 @@ def air_quality_index(co2_ppm):
     if co2_ppm is None:
         return None
     return round(co2_ppm / CO2_LIMIT_PPM * 100, 2)
+
+
+def air_quality_level(index):
+    """'good', 'near' or 'over' the limit, or 'unknown' without a reading."""
+    if index is None:
+        return 'unknown'
+    if index > 100:
+        return 'over'
+    return 'near' if index >= NEAR_LIMIT_INDEX else 'good'
 
 
 def to_number(value):
