@@ -139,8 +139,13 @@ NodeMCU works at 3.3 V.
   1. Start MongoDB, the broker and the server.
   2. Upload AQS_sensors_final_exam to the Arduino.
   3. Upload AQS_Com_FIN_Exam to the NodeMCU of the sensor device.
-  4. Upload Barriers_exam to the NodeMCU of the barrier. Keep clear of it:
-     the barrier moves as soon as it starts.
+  4. Upload Barriers_exam to the NodeMCU of the barrier. Keep clear of it the
+     first time: it goes to the open position. After that it moves only when
+     the operator presses Open or Close, and a power cut does not change its
+     position.
+
+Without WiFi, broker or server the barrier cannot be moved from the website.
+On a real road there must also be a way to open it by hand, for rescuers.
 
 Take the sensor device outdoors: it sends nothing until the GPS has a
 position. Both NodeMCU sketches print messages on the Serial Monitor at

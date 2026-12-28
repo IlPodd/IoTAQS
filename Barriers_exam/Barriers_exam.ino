@@ -1,8 +1,12 @@
+#include <EEPROM.h>
 #include <Servo.h>
 #include <ArduinoJson.h>
 #include <ESP8266WiFi.h>
 #include <PubSubClient.h>
 #include "secrets.h" // Passwords and certificates, see secrets.example.h
+
+// The barrier moves only when the operator says so, never because of the air
+// quality: the bad air can come from a fire, and rescuers must be able to pass.
 
 // ---------------------- Configuration ----------------------
 
@@ -31,7 +35,7 @@ WiFiClient espClient;
 #endif
 PubSubClient client(espClient);
 
-String status = "close";
+String status; // "open" or "close", the last command of the operator
 
 // Command received and not executed yet. One is enough: client.loop() handles
 // at most one message per call and the command is executed right after it.
@@ -131,9 +135,25 @@ void HandleMqtt() {
 
 // ---------------------- Barrier ----------------------
 
+// The position is kept in the flash memory, so that the barrier does not move
+// by itself when the power comes back
+const int POSITION_ADDRESS = 0;
+
+String LoadPosition() {
+    EEPROM.begin(1);
+    // Open unless it was closed by a command: also at the very first start
+    return EEPROM.read(POSITION_ADDRESS) == 'C' ? "close" : "open";
+}
+
+void SavePosition(const String& position) {
+    EEPROM.write(POSITION_ADDRESS, position == "close" ? 'C' : 'O');
+    if (!EEPROM.commit()) Serial.println("ERROR: position not saved");
+}
+
 void MoveBarrier(const String& action) {
     if (action == status) return;
 
+    SavePosition(action); // First, so a power cut halfway does not cancel the command
     if (action == "open") {
         for (int angle = CLOSED_ANGLE; angle <= OPEN_ANGLE; angle++) {
             myServo.write(angle);
@@ -166,11 +186,12 @@ void HandleCommand() {
 void setup() {
     Serial.begin(9600);
 
-    // Start from a known position, then open
+    // Stay where the last command left the barrier. The angle is set before
+    // attach(), which otherwise moves the servo to the middle.
+    status = LoadPosition();
+    myServo.write(status == "open" ? OPEN_ANGLE : CLOSED_ANGLE);
     myServo.attach(D3);
-    myServo.write(CLOSED_ANGLE);
-    delay(1000);
-    MoveBarrier("open");
+    Serial.println("Barrier position: " + status);
 
 #if MQTT_TLS
     HandleWifi();

@@ -284,3 +284,13 @@ def test_indexes_can_be_created_again(db):
     utils.create_indexes()
     utils.create_indexes()
     assert len(db["Zone"].index_information()) == 3  # with the one of _id
+
+
+def test_bad_air_never_moves_a_barrier(admin, broker):
+    """It could come from a fire: rescuers must be able to pass."""
+    for action in ("open", "close"):
+        barrier_says(broker, action)
+        for ppm in (5000, 400):
+            measure(broker, "Parchetto", AQM=ppm)
+            admin.get("/control_panel")
+    assert {payload for _, payload in broker.published} == {"RESPONSE: DATA STORED"}
