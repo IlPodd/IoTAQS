@@ -18,7 +18,7 @@
 <main class="content">
     <div class="toolbar">
         <h1>History</h1>
-        <a class="button" href="{{ url_for('download_zone_history') }}" download="zone_history_data.json">Download all as JSON</a>
+        <a class="button" href="{{ url_for('download_zone_history', zone=view.zone, period=view.period) }}" download="zone_history_data.json">Download JSON</a>
     </div>
 
     <form method="get" class="controls" id="filters">
@@ -44,7 +44,7 @@
         <input type="hidden" name="sort_direction" value="{{ view.sort_direction }}">
         <button type="submit" class="button primary">Apply</button>
     </form>
-    <p class="note">Periods end at the latest reading. Times are UTC.</p>
+    <p class="note">Periods end at the latest reading. Times are UTC.{% if total_entries > max_download %} The download holds the latest {{ max_download }} of these {{ total_entries }} readings.{% endif %}</p>
 
     {% if chart %}
     <div class="charts" id="charts"></div>

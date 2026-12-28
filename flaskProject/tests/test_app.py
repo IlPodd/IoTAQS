@@ -69,16 +69,17 @@ def test_real_time_keeps_only_the_latest_measurement(web, broker):
 
 
 def test_zones_are_sorted_with_missing_values_last(web, broker):
-    for zone, value in [("A", 900), ("B", None), ("C", 0), ("D", 500)]:
+    for zone, value in [("Biblioteca", 900), ("Parchetto", None), ("Segreteria", 0), ("Sterrato", 500)]:
         measure(broker, zone, AQM=value)
 
     def order(sort):
         page = web.get(f"/RealTime?sort={sort}").text
-        return "".join(re.findall(r'class="top"><span>(\w)</span>', page))
+        return re.findall(r'class="top"><span>(\w+)</span>', page)
 
-    assert order("air") == "ADCB"
-    assert order("zone") == "ABCD"
-    assert order("unknown") == "ADCB"
+    worst_first = ["Biblioteca", "Sterrato", "Segreteria", "Parchetto"]
+    assert order("air") == worst_first
+    assert order("zone") == ["Biblioteca", "Parchetto", "Segreteria", "Sterrato"]
+    assert order("unknown") == worst_first
 
 
 def test_real_time_shows_the_worst_zone_or_the_one_asked_for(web, broker):
@@ -151,6 +152,37 @@ def test_history_download_has_the_time(web, broker):
     assert web.get("/History/download").json[0]["time"].startswith("20")
 
 
+def test_history_download_follows_the_filters_in_pages(web, db, monkeypatch):
+    monkeypatch.setattr(server, "MAX_DOWNLOAD", 2)
+    for minute in range(3):
+        store(db, "A", f"2024-11-07 10:0{minute}:00", 400)
+    store(db, "B", "2024-11-07 10:05:00", 400)
+
+    def minutes(query):
+        return [doc["time"][15] for doc in web.get("/History/download?" + query).json]
+
+    assert minutes("") == ["5", "2"]
+    assert minutes("zone=A") == ["2", "1"]
+    assert minutes("zone=A&page=2") == ["0"]
+    assert minutes("zone=A&page=3") == []
+    assert minutes("period=x&page=x") == ["5", "2"]
+    assert "holds the latest 2 of these 4 readings" in web.get("/History").text
+
+
+def test_unknown_zones_and_barriers_are_ignored(admin, db, broker):
+    measure(broker, "Elsewhere")
+    for topic in ("Parchetto/Barriers/Barrier_999", "Elsewhere/Barriers/Barrier_001"):
+        receive(broker, f"IoTAQStation/Zones/{topic}", {"type": "status", "data": "open"})
+    assert db["Zone"].count_documents({}) == db["barriers"].count_documents({}) == 0
+    assert broker.published == []
+
+
+def test_old_unknown_barriers_in_the_database_are_not_shown_nor_moved(admin, db, broker):
+    db["barriers"].insert_one({"barrier_id": "Old", "zone": "Parchetto", "status": True})
+    assert "Old" not in admin.get("/control_panel").text
+    assert admin.post("/control_barrier", json={"barrier_id": "Old", "action": "close"}).status_code == 404
+
+
 def test_barrier_registers_itself(db, broker):
     barrier_says(broker, "open")
     barrier = db["barriers"].find_one()
@@ -211,3 +243,30 @@ def test_unset_password_never_logs_in(web, monkeypatch):
     monkeypatch.setitem(server.app.config, "ADMIN_PASSWORD", "")
     web.post("/login", data={"username": "admin", "password": ""})
     assert web.get("/control_panel").status_code == 302
+
+
+def test_login_is_blocked_after_too_many_attempts(web, monkeypatch):
+    def attempt(password, address="10.0.0.1"):
+        return web.post("/login", data={"username": "admin", "password": password},
+                        environ_base={"REMOTE_ADDR": address}).status_code
+
+    now = server.time.monotonic()
+    monkeypatch.setattr(server.time, "monotonic", lambda: now)
+    assert [attempt("x") for _ in range(6)] == [200] * 5 + [429]
+    assert attempt("test-password") == 429  # not even with the right one
+    assert attempt("test-password", "10.0.0.2") == 302
+    now += server.LOGIN_WINDOW + 1
+    assert attempt("test-password") == 302
+    assert server.login_attempts == {}
+
+
+def test_session_expires(admin, monkeypatch):
+    now = server.time.time()
+    monkeypatch.setattr(server.time, "time", lambda: now + server.SESSION_DURATION - 60)
+    assert admin.get("/control_panel").status_code == 200
+    monkeypatch.setattr(server.time, "time", lambda: now + server.SESSION_DURATION + 60)
+    assert admin.get("/control_panel").status_code == 302
+
+
+def test_pages_cannot_be_framed(web):
+    assert web.get("/").headers["X-Frame-Options"] == "DENY"

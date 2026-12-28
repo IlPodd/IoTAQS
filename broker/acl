@@ -1,0 +1,8 @@
+# The web server reads and writes everything
+user server
+topic readwrite IoTAQStation/#
+
+# Every other user is a device or a barrier, named after its DEVICE_ID or
+# BARRIER_ID, and can only use its own topic
+pattern readwrite IoTAQStation/Zones/+/Devices/%u
+pattern readwrite IoTAQStation/Zones/+/Barriers/%u

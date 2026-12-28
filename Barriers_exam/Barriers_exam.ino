@@ -2,10 +2,14 @@
 #include <ArduinoJson.h>
 #include <ESP8266WiFi.h>
 #include <PubSubClient.h>
-#include "secrets.h" // SSID_WIFI and PASSWORD_WIFI, see secrets.example.h
+#include "secrets.h" // Passwords and certificates, see secrets.example.h
 
 // ---------------------- Configuration ----------------------
 
+// The default is a public broker, where anyone can move the barrier.
+// Use the address of your own broker. If it is across the internet, also set
+// MQTT_TLS to 1 and the port to 8883.
+#define MQTT_TLS 0
 const char* MQTT_SERVER = "test.mosquitto.org";
 const int MQTT_PORT = 1883;
 
@@ -20,7 +24,11 @@ const int STEP_DELAY = 5; // milliseconds per degree
 // ---------------------- Global Variables ----------------------
 
 Servo myServo;
+#if MQTT_TLS
+BearSSL::WiFiClientSecure espClient;
+#else
 WiFiClient espClient;
+#endif
 PubSubClient client(espClient);
 
 String status = "close";
@@ -47,6 +55,21 @@ void HandleWifi() {
     Serial.print("WiFi connected, IP address: ");
     Serial.println(WiFi.localIP());
 }
+
+#if MQTT_TLS
+// Certificates have an expiry date, so checking them needs the current time
+void HandleClock() {
+    if (time(nullptr) > 1700000000) return;
+
+    Serial.print("Waiting for the time");
+    configTime(0, 0, "pool.ntp.org");
+    while (time(nullptr) <= 1700000000) {
+        delay(500);
+        Serial.print(".");
+    }
+    Serial.println();
+}
+#endif
 
 // ---------------------- MQTT ----------------------
 
@@ -85,7 +108,9 @@ void HandleMqtt() {
         // The client id must be unique on the whole broker, or the two
         // clients that share it keep disconnecting each other
         String client_id = BARRIER_ID + "_" + String(ESP.getChipId(), HEX);
-        if (!client.connect(client_id.c_str())) {
+        // The user name on the broker is BARRIER_ID
+        bool login = strlen(MQTT_PASSWORD) > 0;
+        if (!client.connect(client_id.c_str(), login ? BARRIER_ID.c_str() : nullptr, login ? MQTT_PASSWORD : nullptr)) {
             Serial.println("MQTT not connected, state " + String(client.state()));
             delay(2000);
             return;
@@ -145,6 +170,12 @@ void setup() {
     delay(1000);
     MoveBarrier("open");
 
+#if MQTT_TLS
+    HandleWifi();
+    HandleClock();
+    static BearSSL::X509List certs(TRUSTED_CERTS);
+    espClient.setTrustAnchors(&certs);
+#endif
     client.setServer(MQTT_SERVER, MQTT_PORT);
     client.setCallback(OnMqttReceived);
     client.setBufferSize(512); // The default 256 bytes barely hold a command
