@@ -18,11 +18,11 @@
         {% for barrier in barriers %}
         <tr>
             <td>{{ barrier.barrier_id }}</td>
-            <td id="status-barrier-{{ barrier.barrier_id }}">{{ 'Open' if barrier.status else 'Closed' }}</td>
+            <td>{{ 'Open' if barrier.status else 'Closed' }}</td>
             <td>{{ barrier.zone }}</td>
             <td>
-                <button onclick="controlBarrier('{{ barrier.barrier_id }}', 'open', '{{ barrier.zone }}')">Open</button>
-                <button onclick="controlBarrier('{{ barrier.barrier_id }}', 'close', '{{ barrier.zone }}')">Close</button>
+                <button class="barrier-button" data-barrier="{{ barrier.barrier_id }}" data-action="open">Open</button>
+                <button class="barrier-button" data-barrier="{{ barrier.barrier_id }}" data-action="close">Close</button>
             </td>
         </tr>
         {% endfor %}
@@ -36,7 +36,7 @@
             <th>CO₂ Reading (ppm)</th>
             <th>Air Quality Index (AQM)</th>
             <th>Action Suggested</th>
-            <th>Last Update</th>
+            <th>Last Update (UTC)</th>
             <th>Last Update Device</th>
             <th>Status</th>
         </tr>
@@ -45,13 +45,13 @@
         {% if zones %}
             {% for zone in zones %}
             <tr>
-                <td>{{ zone.zone or 'N/A' }}</td>
-                <td class="co2-value">{{ zone.sensors.get("AQM", 'N/A') }}</td>
-                <td class="aqm-value">N/A</td>
-                <td class="action-suggested">N/A</td>
-                <td>{{ zone.get('time', 'N/A') }}</td>
-                <td>{{ zone.get('DEVICE_ID', 'N/A') }}</td>
-                <td id="status-zone-{{ zone.zone }}">{{ 'Open' if zone.get('status', True) else 'Closed' }}</td>
+                <td>{{ zone.zone }}</td>
+                <td>{{ zone.sensors.AQM | na }}</td>
+                <td>{{ zone.aqm_index | na }}</td>
+                <td>{{ 'N/A' if zone.aqm_index is none else 'Close' if zone.aqm_index > 100 else 'None' }}</td>
+                <td>{{ zone.time | na }}</td>
+                <td>{{ zone.DEVICE_ID | na }}</td>
+                <td>{{ 'N/A' if zone.status is none else 'Open' if zone.status else 'Closed' }}</td>
             </tr>
             {% endfor %}
         {% else %}
@@ -63,127 +63,84 @@
 </table>
 
 <script>
-    // Define the legal limit for CO2 in ppm
-    const LEGAL_LIMIT_CO2_UGM3 = 9.82;  // Legal limit of CO2 in ppm
+    const AQM_THRESHOLD = 100;
+    const enterpriseNotificationURL = "/notify"; // Mock endpoint on the server, can be any url like: www.vigilidelfuoco.it/alerts
+    const zones = {{ zones | tojson }};
 
-    // Function to calculate AQM and update the table
-    function calculateAQM() {
-        const co2Elements = document.querySelectorAll('.co2-value');
-        co2Elements.forEach((element) => {
-            const co2Value = parseFloat(element.innerText);
-
-            if (!isNaN(co2Value)) {
-                // Calculate AQM
-const aqm = (co2Value * 1.964 / LEGAL_LIMIT_CO2_UGM3) * 100;
-                // Update AQM value in the table
-                const aqmElement = element.parentElement.querySelector('.aqm-value');
-                aqmElement.innerText = aqm.toFixed(2);
-
-                // Update Action Suggested based on AQM
-                const actionSuggestedElement = element.parentElement.querySelector('.action-suggested');
-                actionSuggestedElement.innerText = aqm > 100 ? 'Close' : 'None';
+    // Every request of this page: an expired session goes back to the login form
+    function callServer(url, options) {
+        return fetch(url, options).then(response => {
+            if (response.status === 401) {
+                window.location = "{{ url_for('login') }}";
             }
+            return response.json();
         });
     }
-const AQM_THRESHOLD = 100;
-const enterpriseNotificationURL = "/notify"; // Mock endpoint on the server, can be any url like: www.vigilidelfuoco.it/alerts
-//this function checks the aqm values in the displayed table and trigger an alert+notification to the municipality if the aqm treshold is not respected
-function checkVisibleAQMValues() {
-    const aqmValues = document.querySelectorAll('.aqm-value');
 
-    aqmValues.forEach((element) => {
-        const aqmValue = parseFloat(element.innerText);
-
-        if (!isNaN(aqmValue) && aqmValue > AQM_THRESHOLD) {
-            // Check if the barrier status is "Closed" for this row
-            const statusElement = element.closest('tr').querySelector('.status-zone');
-            const isClosed = statusElement && statusElement.innerText === 'Closed';
-
-            if (isClosed) {
-                alert(`Warning: Air Quality Index in a visible zone exceeds the safe limit (${aqmValue}). Action recommended: Close barrier. Public entities have been warned`);
-
-                // Send HTTP POST request to notify enterprise
-                fetch(enterpriseNotificationURL, {
-                    method: 'POST',
-                    headers: {
-                        'Content-Type': 'application/json'
-                    },
-                    body: JSON.stringify({
-                        message: `Air Quality Index exceeds threshold: ${aqmValue} ppm`,
-                        zone: element.closest('tr').querySelector('td').innerText
-                    })
-                })
-                .then(response => response.json())
-                .then(data => console.log('Enterprise notified:', data))
-                .catch(error => console.error('Error notifying enterprise:', error));
-            }
-        }
-    });
-}
-
-
-    // Function to control the barrier
-    function controlBarrier(barrierId, action, zone) {
-        fetch('/control_barrier', {
+    function postJSON(url, body) {
+        return callServer(url, {
             method: 'POST',
-            headers: {
-                'Content-Type': 'application/json'
-            },
-            body: JSON.stringify({
-                barrier_id: barrierId,
-                action: action,
-                zone: zone
-            })
-        })
-        .then(response => response.json())
-        .then(data => {
-            if (data.status === "success") {
-                const requestId = data.request_id;
-
-                // Poll for confirmation of the barrier action
-                pollBarrierStatus(requestId, barrierId, action, zone);
-            } else {
-                alert('Failed to control barrier: ' + data.message);
-            }
-        })
-        .catch(error => console.error('Error:', error));
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(body)
+        });
     }
 
-    // Function to poll for barrier status update
-    function pollBarrierStatus(requestId, barrierId, action, zone) {
-        const pollInterval = 1000; // 1 second interval
-        const maxAttempts = 10;
-        let attempts = 0;
+    // Notify the public entities and warn the operator about zones that exceed
+    // the threshold while a barrier is still open
+    function checkZones() {
+        const unsafe = zones.filter(zone => zone.aqm_index > AQM_THRESHOLD && zone.status === true);
+        if (unsafe.length === 0) return;
 
-        const intervalId = setInterval(() => {
-            fetch(`/check_barrier_status?request_id=${requestId}`)
-                .then(response => response.json())
-                .then(statusData => {
-                    if (statusData.status === "completed") {
-                        // Updates the table only if the transaction has been fulfilled
-                        document.getElementById(`status-barrier-${barrierId}`).innerText = action === 'open' ? 'Open' : 'Closed';
-                        const zoneStatusElement = document.getElementById(`status-zone-${zone}`);
-                        if (zoneStatusElement) {
-                            zoneStatusElement.innerText = action === 'open' ? 'Open' : 'Closed';
-                        }
-                        clearInterval(intervalId); // Stop polling
-                    } else if (attempts >= maxAttempts) {
+        unsafe.forEach(zone => {
+            postJSON(enterpriseNotificationURL, {
+                message: `Air Quality Index exceeds threshold: ${zone.aqm_index}`,
+                zone: zone.zone
+            }).catch(error => console.error('Error notifying enterprise:', error));
+        });
+        const list = unsafe.map(zone => `${zone.zone} (${zone.aqm_index})`).join(', ');
+        alert(`Warning: Air Quality Index exceeds the safe limit in: ${list}. Action recommended: Close barrier. Public entities have been warned`);
+    }
+
+    function controlBarrier(barrierId, action) {
+        postJSON('/control_barrier', { barrier_id: barrierId, action: action })
+            .then(data => {
+                if (data.status === "success") {
+                    pollBarrierStatus(data.request_id);
+                } else {
+                    alert('Failed to control barrier: ' + data.message);
+                }
+            })
+            .catch(error => {
+                console.error('Error:', error);
+                alert('Failed to control barrier.');
+            });
+    }
+
+    // Wait until the barrier confirms, then show the new state
+    function pollBarrierStatus(requestId, attemptsLeft = 10) {
+        setTimeout(() => {
+            callServer(`/check_barrier_status?request_id=${requestId}`)
+                .then(data => {
+                    if (data.status === "completed") {
+                        location.reload();
+                    } else if (attemptsLeft <= 1) {
                         alert('Barrier control failed to confirm.');
-                        clearInterval(intervalId); // Stop polling after max attempts
+                    } else {
+                        pollBarrierStatus(requestId, attemptsLeft - 1);
                     }
-                    attempts++;
                 })
                 .catch(error => {
                     console.error('Error checking barrier status:', error);
-                    clearInterval(intervalId); // Stop polling on error
+                    alert('Barrier control failed to confirm.');
                 });
-        }, pollInterval);
+        }, 1000);
     }
-    setInterval(() => {
-        location.reload();
-    }, 60000);
-document.addEventListener('DOMContentLoaded', calculateAQM);
-document.addEventListener('DOMContentLoaded', checkVisibleAQMValues);
+
+    document.querySelectorAll('.barrier-button').forEach(button => {
+        button.addEventListener('click', () => controlBarrier(button.dataset.barrier, button.dataset.action));
+    });
+    window.addEventListener('load', checkZones);
+    setInterval(() => location.reload(), 60000);
 </script>
 
 {% endblock %}

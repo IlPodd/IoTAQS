@@ -1,7 +1,96 @@
-'FlaskProject' -> contains the WebApp server code written in Python/HTML/CSS and manage a MongoDB database
+# Air QualIoT Station
 
-'AQS_Com_FIN_Exam.ino' -> contains the NodeMCU code to manage the MQTT communications between the Arduino sensor device and the WebServer
+**An IoT system that measures air quality around a campus, shows it zone by zone on a website, and lets an operator close a zone when the air gets bad.**
 
-'AQS_sensors_final_exam.ino' -> contains the Arduino code to manage sensors readings of: DHT11, MQ135 and the GPS module 16E TTL
+A portable device measures CO₂, temperature and humidity while GPS tells it which zone it is in. The readings travel over MQTT to a web app, where anyone can see the latest values and their history. When CO₂ in a zone passes the limit, the operator is warned and can close that zone's barrier from the browser.
 
-'Barriers_exam.ino' -> contains the NodeMCU code to manage the status (open/close) of the Barriers in an Area via MQTT in communication with the WebApp server
+![Real-time page with the latest reading of each zone](docs/real_time.png)
+
+*Screenshots show sample data.*
+
+## What it does
+
+- **Locates each reading.** The device downloads the list of zones and uses GPS to work out which one it is in.
+- **Shows the air quality live.** One page has the latest CO₂, index, temperature and humidity of every zone.
+- **Keeps the history.** Every reading is stored, can be sorted, and can be downloaded as JSON.
+- **Draws the zones on a map.** They are the same zones the device uses.
+- **Controls the barriers remotely.** After logging in, the operator opens and closes them, and the page updates only when the barrier confirms.
+- **Warns about bad air.** If a zone is over the limit and its barrier is still open, the control panel shows an alert. The operator decides whether to close it.
+
+![Control panel with the barriers and the suggested action for each zone](docs/control_panel.png)
+
+## How it works
+
+```mermaid
+flowchart LR
+    S["Arduino<br>DHT11, MQ135, GPS"] -- serial --> C["NodeMCU<br>sensor device"]
+    C -- measurements --> M(["MQTT broker"])
+    M -- measurements --> W["Flask web app"]
+    W -- commands --> M
+    M -- commands --> B["NodeMCU<br>barrier and servo"]
+    B -- status --> M
+    M -- status --> W
+    W <--> D[("MongoDB")]
+    W <--> U["Browser"]
+```
+
+| Folder | Runs on | Purpose |
+| --- | --- | --- |
+| [`AQS_sensors_final_exam`](AQS_sensors_final_exam) | Arduino | Reads the sensors and the GPS |
+| [`AQS_Com_FIN_Exam`](AQS_Com_FIN_Exam) | NodeMCU | Finds the current zone and publishes the readings |
+| [`Barriers_exam`](Barriers_exam) | NodeMCU | Moves the barrier and reports its status |
+| [`flaskProject`](flaskProject) | Server | Website, database and barrier commands |
+
+### Air quality index
+
+The index is the CO₂ reading as a percentage of 1000 ppm, so 420 ppm gives 42. Above 100 the control panel suggests closing the barrier. The limit is `CO2_LIMIT_PPM` in [`utils.py`](flaskProject/utils/utils.py).
+
+## Get started
+
+**[readme.txt](readme.txt) is the step-by-step guide**: what you need, wiring, configuration, upload order and final checks.
+
+To look at the website without any hardware, start MongoDB and run this from `flaskProject`:
+
+```bash
+pip install -r requirements.txt
+ADMIN_PASSWORD=choose-a-password python app.py
+```
+
+Then open http://localhost:5000. The control panel user is `admin`.
+
+> [!WARNING]
+> By default the project uses `test.mosquitto.org`, a public MQTT broker: anyone can read the measurements, send false ones and move the barriers. Use it only for demos.
+
+## Reference
+
+<details>
+<summary>Server settings</summary>
+
+Set them as environment variables.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `ADMIN_PASSWORD` | none | Control panel password. Without it nobody can log in |
+| `ADMIN_USERNAME` | `admin` | Control panel user |
+| `SECRET_KEY` | random | Signs the login sessions. Set it to keep them across restarts |
+| `MONGO_URI` | `mongodb://localhost:27017` | Database address |
+| `MONGO_DB` | `SmartStation` | Database name |
+| `MQTT_BROKER` | `test.mosquitto.org` | Broker. The sketches must use the same one |
+| `MQTT_PORT` | `1883` | Broker port |
+| `MQTT_ENABLED` | `1` | `0` runs the website without MQTT |
+
+Run a single server process: each one has its own MQTT client and would store every measurement again.
+
+</details>
+
+<details>
+<summary>Tests</summary>
+
+They need neither MongoDB nor a broker. From `flaskProject`:
+
+```bash
+pip install -r requirements-dev.txt
+python -m pytest
+```
+
+</details>

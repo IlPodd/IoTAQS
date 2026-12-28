@@ -1,3 +1,4 @@
-db_name= "SmartStation"
-db_host = "mongodb://localhost"
-db_port = 27017
+import os
+
+db_name = os.environ.get("MONGO_DB", "SmartStation")
+db_uri = os.environ.get("MONGO_URI", "mongodb://localhost:27017")

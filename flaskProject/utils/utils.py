@@ -1,147 +1,99 @@
-from parameters.MQTT_parameters import MQTT_REQUEST_BROADCAST
-import json
-import paho.mqtt.client as mqtt
-from datetime import datetime
+import math
+from datetime import datetime, timezone
+
 from pymongo import MongoClient
 
-client = mqtt.Client()
-db_client = MongoClient('localhost', 27017)
-db = db_client['SmartStation']
+from parameters.Database_parameters import db_name, db_uri
+
+db = MongoClient(db_uri)[db_name]
 barriers_collection = db['barriers']
 zone_collection = db['Zone']
-devices_collection = db['devices']
-sensors_collection = db['sensors']
 requests_collection = db['requests']
+
+# CO2 concentration that corresponds to an air quality index of 100
+CO2_LIMIT_PPM = 1000
+
+
+def air_quality_index(co2_ppm):
+    """CO2 reading as a percentage of the limit, or None without a reading."""
+    co2_ppm = to_number(co2_ppm)
+    if co2_ppm is None:
+        return None
+    return round(co2_ppm / CO2_LIMIT_PPM * 100, 2)
+
+
+def to_number(value):
+    """Return value if it is a finite number, otherwise None."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return value if math.isfinite(value) else None
 
 
 def decode_message(msg):
     try:
-        message_content = msg.payload.decode('utf-8')
-        print(f"Decoded message content: '{message_content}'")
-        return message_content
+        return msg.payload.decode('utf-8')
     except UnicodeDecodeError as e:
         print(f"Unicode decode error: {e}")
         return None
 
 
+def parse_topic(topic, kind):
+    """Split IoTAQStation/Zones/{zone}/{kind}/{id} into (zone, id)."""
+    parts = topic.split('/')
+    if len(parts) != 5 or parts[1] != 'Zones' or parts[3] != kind or not parts[2] or not parts[4]:
+        return None
+    return parts[2], parts[4]
+
+
 def handle_barrier_message(client, msg, data):
-    topic_parts = msg.topic.split('/')
-    # structure: IoTAQStation/Zones/{zone_name}}/Barriers/{barrier_id}
-    barrier_id = topic_parts[4]  # Extract 'barrier_id'
-    zone = topic_parts[2]  # Extract 'zone_name' if needed
+    parsed = parse_topic(msg.topic, 'Barriers')
+    action = data.get('data')
+    if parsed is None or action not in ('open', 'close'):
+        print(f"Unrecognized barrier message on {msg.topic}")
+        return
+    zone, barrier_id = parsed
 
-    # Verify the message type and id_req
-    if data.get("type") == "status" and "id_req" in data:
-        action = data.get("data")  # 'open' or 'close'
-        id_req_str = data.get("id_req")
+    # The barrier also reports its status on its own (at boot and when it
+    # reconnects), so a status is valid without a matching request.
+    barriers_collection.update_one(
+        {'barrier_id': barrier_id},
+        {'$set': {'status': action == 'open', 'zone': zone}},
+        upsert=True
+    )
+    print(f"Barrier {barrier_id} status updated to {action}")
 
-        try:
-            # Look up the original request in MongoDB
-            result = requests_collection.find_one({'id_request': id_req_str})
-
-            if result:
-                # Update barrier status in MongoDB
-                barriers_collection.update_one(
-                    {'barrier_id': barrier_id},
-                    {'$set': {'status': action == 'open'}}
-                )
-                print(f"Barrier {barrier_id} status updated to {action}")
-
-                # Update the request status to 'completed'
-                requests_collection.update_one(
-                    {'id_request': id_req_str},
-                    {'$set': {
-                        'status': 'completed',
-                        'outcome': 'success',
-                        'response_time': datetime.now()
-                    }}
-                )
-            else:
-                requests_collection.update_one(
-                    {'id_request': id_req_str},
-                    {'$set': {
-                        'status': 'failed',
-                        'outcome': 'failed',
-                        'response_time': datetime.now()
-                    }}
-                )
-                print(f"No matching request found for id_req {id_req_str}.")
-
-        except Exception as e:
-            requests_collection.update_one(
-                {'id_request': id_req_str},
-                {'$set': {'status': 'failed','outcome': 'failed'}}
-            )
-            print(f"Error handling barrier status update: {e}")
-    else:
-        print("Unrecognized barrier message format or missing id_req")
+    id_req = data.get('id_req')
+    if isinstance(id_req, str):
+        requests_collection.update_one(
+            {'id_request': id_req, 'barrier_id': barrier_id, 'data': action},
+            {'$set': {
+                'status': 'completed',
+                'outcome': 'success',
+                'response_time': datetime.now(timezone.utc)
+            }}
+        )
 
 
 def handle_sensor_message(client, msg, data):
-    if data.get('type') == 'status':
-        print("Received barrier status message in handle_sensor_message, ignoring.")
+    parsed = parse_topic(msg.topic, 'Devices')
+    if parsed is None:
+        print(f"Unrecognized measurement topic: {msg.topic}")
         return
-    #Extract data fron the topic
-    topic_parts = msg.topic.split('/')
-    zone = topic_parts[1]
-    device_id = topic_parts[4]
+    zone, device_id = parsed
 
-    # Extract sensor data
-    latitude = data.get('Latitude')
-    longitude = data.get('Longitude')
-    temperature = data.get('Temperature')
-    zone = data.get('Zone')
-    humidity = data.get('Humidity')
-    aqm = data.get('AQM')
-
-    sensors_data = {
-        'Temperature': temperature,
-        'Humidity': humidity,
-        'AQM': aqm
-    }
-
-    message_time = datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')
-    insert_data = {
-        'latitude': latitude,
-        'longitude': longitude,
+    zone_collection.insert_one({
+        'latitude': to_number(data.get('Latitude')),
+        'longitude': to_number(data.get('Longitude')),
         'zone': zone,
-        'sensors': sensors_data,
-        'time': message_time,
+        'sensors': {
+            'Temperature': to_number(data.get('Temperature')),
+            'Humidity': to_number(data.get('Humidity')),
+            'AQM': to_number(data.get('AQM'))  # CO2 in ppm
+        },
+        # UTC, as text: the format of the documents already in the database
+        'time': datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M:%S'),
         'DEVICE_ID': device_id
-    }
+    })
 
-    try:
-        result = zone_collection.insert_one(insert_data)
-        print(f"Data inserted into MongoDB with object ID: {result.inserted_id}")
-    except Exception as e:
-        print(f'Error while inserting data into database: {e}')
-
-    # Publish a response
-    response_message = "RESPONSE: DATA STORED"
-    client.publish(msg.topic, response_message)
-    print(f"Response published to {msg.topic}")
-
-
-def handle_broadcast_message(client, msg, data):
-    return handle_sensor_message(client, msg, data)
-
-
-def send_mqtt_request(request_data):
-    client.publish(MQTT_REQUEST_BROADCAST, json.dumps(request_data), qos=1)
-    print(f"Sent request: {json.dumps(request_data)}")
-
-
-def send_barrier_command(client, barrier_id, action, pending_commands):
-    topic = f"IoTAQStation/BARRIERS/{barrier_id}/COMMAND"
-    client.publish(topic, action)
-    pending_commands[barrier_id] = {'action': action, 'time': datetime.utcnow()}
-    print(f"Command '{action}' sent to barrier {barrier_id}")
-
-
-def transform_geo_zone(geo_zones_json):
-    transformed = [
-        [item["p"][0], item["p"][1], item["p"][2], item["n"]]
-        for item in geo_zones_json
-    ]
-    geo_zones = json.dumps(transformed)
-    return geo_zones
+    # Only reached if the insert did not raise
+    client.publish(msg.topic, "RESPONSE: DATA STORED")

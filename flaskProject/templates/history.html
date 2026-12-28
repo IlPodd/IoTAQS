@@ -49,7 +49,7 @@
             </th>
             <th>
                 <a href="{{ url_for('zone_history', sort_field='time', sort_direction='asc' if sort_field != 'time' or sort_direction == 'desc' else 'desc', limit=limit, page=1) }}">
-                    Reading Timestamp{% if sort_field == 'time' %}<span class="{{ sort_direction }}"></span>{% endif %}
+                    Reading Timestamp (UTC){% if sort_field == 'time' %}<span class="{{ sort_direction }}"></span>{% endif %}
                 </a>
             </th>
             <th>
@@ -68,12 +68,12 @@
         {% if zones %}
             {% for zone in zones %}
             <tr>
-                <td>{{ zone.zone }}</td>
-                <td class="co2-value">{{ zone.sensors.get('AQM', 'N/A') }}</td>
-                <td class="aqm-value">N/A</td>
-                <td>{{ zone.time }}</td>
-                <td>{{ zone.sensors.Temperature }}</td>
-                <td>{{ zone.sensors.Humidity }}</td>
+                <td>{{ zone.zone | na }}</td>
+                <td>{{ zone.sensors.AQM | na }}</td>
+                <td>{{ zone.aqm_index | na }}</td>
+                <td>{{ zone.time | na }}</td>
+                <td>{{ zone.sensors.Temperature | na }}</td>
+                <td>{{ zone.sensors.Humidity | na }}</td>
             </tr>
             {% endfor %}
         {% else %}
@@ -146,30 +146,6 @@
 <p>Showing page {{ page }} of {{ total_pages }} (Total entries: {{ total_entries }})</p>
 
 <script>
-    // Define the legal limit for CO2 in ug/m3
-    const LEGAL_LIMIT_CO2_UGM3 = 9.82;  // Legal limit of CO2 in ppm
-
-    // Function to calculate AQM and update the table
-    function calculateAQM() {
-        const co2Elements = document.querySelectorAll('.co2-value');
-        co2Elements.forEach((element) => {
-            const co2Value = parseFloat(element.innerText);
-
-            if (!isNaN(co2Value)) {
-
-                // Calculate AQM
-                const aqm = (co2Value * 1.964  / LEGAL_LIMIT_CO2_UGM3) * 100;
-
-                // Update AQM value in the table
-                const aqmElement = element.parentElement.querySelector('.aqm-value');
-                aqmElement.innerText = aqm.toFixed(2);
-            }
-        });
-    }
-
-    // Run the AQM calculation function on page load to calculate AQM for each zone
-    document.addEventListener('DOMContentLoaded', calculateAQM);
-
     function downloadHistoryJSON() {
         fetch('/History/download')
             .then(response => response.json())
