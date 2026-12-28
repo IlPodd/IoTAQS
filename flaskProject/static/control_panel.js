@@ -1,6 +1,18 @@
 const CONFIRMATION_ATTEMPTS = 10;  // one per second
 const NOTIFICATION_URL = '/notify';  // mock endpoint of the public entity
 
+const failures = {};  // barrier -> {action, message} of a command that failed
+
+// Kept when the page updates, until the barrier gets there or a new command
+function showFailures() {
+    for (const card of document.querySelectorAll('.barrier')) {
+        const failure = failures[card.dataset.id];
+        if (!failure || card.dataset.state === { open: 'open', close: 'closed' }[failure.action]) continue;
+        card.querySelector('.error').textContent = failure.message;
+        card.querySelector('.error').hidden = false;
+    }
+}
+
 async function callServer(url, body) {
     const response = await fetch(url, body && {
         method: 'POST',
@@ -18,6 +30,7 @@ async function moveBarrier(barrierId, action) {
         .filter(button => button.dataset.barrier === barrierId)
         .map(button => ({ button, disabled: button.disabled }));
 
+    delete failures[barrierId];
     card.dataset.state = 'moving';
     card.querySelector('.status').textContent = `${action === 'open' ? 'Opening' : 'Closing'}, waiting for confirmation…`;
     card.querySelector('.error').hidden = true;
@@ -36,8 +49,8 @@ async function moveBarrier(barrierId, action) {
     card.querySelector('.status').textContent = previous.status;
     buttons.forEach(({ button, disabled }) => { button.disabled = disabled; });
     if (error) {
-        card.querySelector('.error').textContent = error;
-        card.querySelector('.error').hidden = false;
+        failures[barrierId] = { action, message: error };
+        showFailures();
     } else {
         await refreshLive();
     }
@@ -49,6 +62,7 @@ async function confirmation(requestId) {
         await new Promise(resolve => setTimeout(resolve, 1000));
         const answer = await callServer(`/check_barrier_status?request_id=${requestId}`);
         if (answer.status === 'completed') return;
+        if (answer.status === 'refused') return 'Refused: the emergency button of the barrier was just pressed. Check that the rescuers have passed, then try again in a minute.';
     }
     return 'The barrier did not confirm. It may be offline.';
 }
@@ -77,4 +91,5 @@ document.addEventListener('click', event => {
     if (button) moveBarrier(button.dataset.barrier, button.dataset.action);
 });
 document.addEventListener('live-updated', notify);
+document.addEventListener('live-updated', showFailures);
 notify();

@@ -1,3 +1,4 @@
+import io
 import json
 import re
 from types import SimpleNamespace
@@ -5,6 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 import app as server
+from utils import utils
 from utils.utils import air_quality_index, air_quality_level
 
 BARRIER_TOPIC = "IoTAQStation/Zones/Parchetto/Barriers/Barrier_001"
@@ -203,8 +205,10 @@ def test_barrier_command_and_confirmation(admin, broker):
         return admin.get(f"/check_barrier_status?request_id={request_id}").json["status"]
 
     assert state() == "pending"
-    barrier_says(broker, "open", id_req=request_id)  # not what was asked
+    barrier_says(broker, "open")  # not an answer
     assert state() == "pending"
+    barrier_says(broker, "open", id_req=request_id)
+    assert state() == "refused"
     barrier_says(broker, "close", id_req=request_id)
     assert state() == "completed"
 
@@ -270,3 +274,46 @@ def test_session_expires(admin, monkeypatch):
 
 def test_pages_cannot_be_framed(web):
     assert web.get("/").headers["X-Frame-Options"] == "DENY"
+
+
+def test_unprintable_messages_do_not_stop_the_client(broker, monkeypatch):
+    monkeypatch.setattr("sys.stdout", io.TextIOWrapper(io.BytesIO(), encoding="cp1252"))
+    receive(broker, "IoTAQStation/x", "\u2603".encode())
+    receive(broker, "IoTAQStation/x", '{"type": "\u2603"}'.encode())
+
+
+def test_indexes_can_be_created_again(db):
+    utils.create_indexes()
+    utils.create_indexes()
+    assert len(db["Zone"].index_information()) == 3  # with the one of _id
+
+
+def test_bad_air_never_moves_a_barrier(admin, broker):
+    """It could come from a fire: rescuers must be able to pass."""
+    for action in ("open", "close"):
+        barrier_says(broker, action)
+        for ppm in (5000, 400):
+            measure(broker, "Parchetto", AQM=ppm)
+            admin.get("/control_panel")
+    assert {payload for _, payload in broker.published} == {"RESPONSE: DATA STORED"}
+
+
+def test_emergency_button_is_shown_until_the_barrier_is_closed(admin, broker):
+    measure(broker, "Parchetto", AQM=1240)
+    barrier_says(broker, "open", opened_by_button=True)
+    page = admin.get("/control_panel").text
+    assert "Opened with the emergency button</p>" in page
+    assert "check that the rescuers have passed" in page
+    assert "is recommended" not in page
+
+    barrier_says(broker, "close")
+    barrier_says(broker, "open")
+    page = admin.get("/control_panel").text
+    assert "emergency button" not in page
+    assert "Closing the barrier is recommended" in page
+
+
+def test_panel_works_with_barriers_stored_by_older_versions(admin, db, broker):
+    db["barriers"].insert_one({"barrier_id": "Barrier_001", "zone": "Parchetto", "status": True})
+    measure(broker, "Parchetto", AQM=1240)
+    assert "Closing the barrier is recommended" in admin.get("/control_panel").text

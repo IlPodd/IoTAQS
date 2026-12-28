@@ -11,6 +11,7 @@ async function refreshLive() {
     }
     if (!response.ok) return;  // keep the last values and try again later
     const page = new DOMParser().parseFromString(await response.text(), 'text/html');
+    if (document.querySelector('[data-state="moving"]')) return;  // a command started meanwhile
     const updated = page.getElementById('live');
     const current = document.getElementById('live');
     if (!updated || updated.innerHTML === current.innerHTML) return;

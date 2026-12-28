@@ -119,7 +119,7 @@ bool LoadMap() {
     http.end();
     Serial.println(payload);
 
-    StaticJsonDocument<2000> doc;
+    DynamicJsonDocument doc(2000); // Not on the stack: it holds only 4 KB
     DeserializationError error = deserializeJson(doc, payload);
     if (error || doc.size() == 0) {
         Serial.println("ERROR: invalid map: " + String(error.c_str()));

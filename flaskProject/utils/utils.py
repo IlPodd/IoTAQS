@@ -12,6 +12,13 @@ barriers_collection = db['barriers']
 zone_collection = db['Zone']
 requests_collection = db['requests']
 
+
+def create_indexes():
+    """Keep the pages fast as the readings grow. Does nothing if they exist."""
+    zone_collection.create_index([('zone', 1), ('time', -1), ('_id', -1)])
+    zone_collection.create_index([('time', -1), ('_id', -1)])
+
+
 # CO2 concentration that corresponds to an air quality index of 100
 CO2_LIMIT_PPM = 1000
 # Index from which the air is shown as close to the limit
@@ -73,20 +80,28 @@ def handle_barrier_message(client, msg, data):
     # reconnects), so a status is valid without a matching request.
     barriers_collection.update_one(
         {'barrier_id': barrier_id},
-        {'$set': {'status': action == 'open', 'zone': zone}},
+        {'$set': {
+            'status': action == 'open',
+            'zone': zone,
+            # Its emergency button, until the operator closes it
+            'opened_by_button': action == 'open' and data.get('opened_by_button') is True
+        }},
         upsert=True
     )
     print(f"Barrier {barrier_id} status updated to {action}")
 
     id_req = data.get('id_req')
     if isinstance(id_req, str):
+        answered = {'id_request': id_req, 'barrier_id': barrier_id}
+        now = datetime.now(timezone.utc)
         requests_collection.update_one(
-            {'id_request': id_req, 'barrier_id': barrier_id, 'data': action},
-            {'$set': {
-                'status': 'completed',
-                'outcome': 'success',
-                'response_time': datetime.now(timezone.utc)
-            }}
+            {**answered, 'data': action},
+            {'$set': {'status': 'completed', 'outcome': 'success', 'response_time': now}}
+        )
+        # The barrier stayed where it was: its emergency button was pressed
+        requests_collection.update_one(
+            {**answered, 'data': {'$ne': action}},
+            {'$set': {'status': 'refused', 'outcome': 'refused', 'response_time': now}}
         )
 
 

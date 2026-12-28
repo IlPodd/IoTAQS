@@ -15,7 +15,8 @@ A portable device measures CO₂, temperature and humidity while GPS tells it wh
 - **Keeps the history.** Every reading is stored. Charts show how each zone changed over time, and all the data can be downloaded as JSON.
 - **Draws the zones on a map.** They are the same zones the device uses, colored by their latest reading.
 - **Controls the barriers remotely.** After logging in, the operator opens and closes them, and the page updates only when the barrier confirms.
-- **Warns about bad air.** If a zone is over the limit and its barrier is still open, the control panel shows a warning with a button to close it. The operator decides.
+- **Warns about bad air.** If a zone is over the limit and its barrier is still open, the control panel shows a warning with a button to close it. The barrier never moves by itself: the bad air could come from a fire, and rescuers must be able to pass.
+- **Opens in an emergency.** A button on each barrier opens it at once, even without WiFi or server. The control panel shows it, and for a minute the barrier refuses to close.
 
 ![Control panel with the warning, the barriers and the air quality of each zone](docs/control_panel.png)
 
