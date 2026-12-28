@@ -89,7 +89,9 @@ void OnMqttReceived(char* topic, byte* payload, unsigned int length) {
     Serial.println("Received command: " + command_action);
 }
 
-// id_req is the request being answered, empty for a spontaneous status
+// id_req is the request being answered, empty for a spontaneous status.
+// The message is retained: a server that connects later still receives it, or it
+// would show the position the barrier had before.
 void PublishStatus(const String& id_req) {
     StaticJsonDocument<256> doc;
     doc["type"] = "status";
@@ -98,7 +100,7 @@ void PublishStatus(const String& id_req) {
 
     String message;
     serializeJson(doc, message);
-    if (!client.publish(BARRIER_TOPIC.c_str(), message.c_str())) {
+    if (!client.publish(BARRIER_TOPIC.c_str(), message.c_str(), true)) {
         Serial.println("ERROR: status not published");
     }
 }

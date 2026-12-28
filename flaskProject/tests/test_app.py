@@ -1,3 +1,4 @@
+import io
 import json
 import re
 from types import SimpleNamespace
@@ -5,6 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 import app as server
+from utils import utils
 from utils.utils import air_quality_index, air_quality_level
 
 BARRIER_TOPIC = "IoTAQStation/Zones/Parchetto/Barriers/Barrier_001"
@@ -270,3 +272,15 @@ def test_session_expires(admin, monkeypatch):
 
 def test_pages_cannot_be_framed(web):
     assert web.get("/").headers["X-Frame-Options"] == "DENY"
+
+
+def test_unprintable_messages_do_not_stop_the_client(broker, monkeypatch):
+    monkeypatch.setattr("sys.stdout", io.TextIOWrapper(io.BytesIO(), encoding="cp1252"))
+    receive(broker, "IoTAQStation/x", "\u2603".encode())
+    receive(broker, "IoTAQStation/x", '{"type": "\u2603"}'.encode())
+
+
+def test_indexes_can_be_created_again(db):
+    utils.create_indexes()
+    utils.create_indexes()
+    assert len(db["Zone"].index_information()) == 3  # with the one of _id

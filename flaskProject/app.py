@@ -19,8 +19,8 @@ from parameters.MQTT_parameters import (
 )
 from parameters.Zone_JSON import ZONE_NAMES, barriers as known_barriers, geo_zones
 from utils.utils import (
-    CO2_LIMIT_PPM, air_quality_index, air_quality_level, barriers_collection, decode_message,
-    handle_barrier_message, handle_sensor_message, requests_collection, zone_collection
+    CO2_LIMIT_PPM, air_quality_index, air_quality_level, barriers_collection, create_indexes,
+    decode_message, handle_barrier_message, handle_sensor_message, requests_collection, zone_collection
 )
 
 """-----MQTT----"""
@@ -30,6 +30,10 @@ def on_connect(client, userdata, flags, reason_code, properties):
     print(f"MQTT connection: {reason_code}")
     if not reason_code.is_failure:
         client.subscribe(MQTT_ALL_TOPIC)
+        try:
+            create_indexes()
+        except Exception as e:
+            print(f"Database error: {e}")
 
 
 def on_message(client, userdata, msg):
@@ -49,9 +53,10 @@ def on_message(client, userdata, msg):
         elif message_type == 'measurement':
             handle_sensor_message(client, msg, data)
         elif message_type != 'command':  # commands are the server's own
-            print(f"Unhandled message on {msg.topic}: {message_content!r}")
+            print(f"Unhandled message on {msg.topic!a}: {message_content!a}")
     except json.JSONDecodeError as e:
-        print(f"JSON decode error: {e} in {message_content!r}")
+        # !a: a character the terminal cannot print would stop the client
+        print(f"JSON decode error: {e} in {message_content!a}")
     except Exception as e:
         print(f"Error processing message: {e}")
 
@@ -189,21 +194,11 @@ def connected_barriers():
 
 def latest_measurements():
     """Latest measurement of each zone, with the status of the zone's barriers."""
-    pipeline = [
-        {'$match': {'zone': {'$in': ZONE_NAMES}}},
-        {'$sort': {'time': -1, '_id': -1}},
-        {
-            '$group': {
-                '_id': '$zone',
-                'zone': {'$first': '$zone'},
-                'time': {'$first': '$time'},
-                'sensors': {'$first': '$sensors'},
-                'DEVICE_ID': {'$first': '$DEVICE_ID'}
-            }
-        },
-        {'$sort': {'_id': 1}}
-    ]
-    zones = [format_measurement(doc) for doc in zone_collection.aggregate(pipeline)]
+    # One query for each zone, which the index answers at once: grouping the whole
+    # history takes seconds after a few weeks of readings
+    latest = [zone_collection.find_one({'zone': name}, sort=[('time', -1), ('_id', -1)])
+              for name in sorted(ZONE_NAMES)]
+    zones = [format_measurement(doc) for doc in latest if doc]
 
     # A zone is open if at least one of its barriers is
     zone_open = {}

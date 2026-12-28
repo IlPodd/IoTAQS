@@ -84,7 +84,7 @@ Install these libraries from the Arduino IDE Library Manager. If one is not
 listed there, install it from its GitHub page.
 
   NodeMCU:  ArduinoJson, PubSubClient
-  Arduino:  DHT sensor library, AltSoftSerial, TinyGPSPlus, MQ135
+  Arduino:  DHT sensor library, AltSoftSerial, TinyGPSPlus
 
 WiFi: in both AQS_Com_FIN_Exam and Barriers_exam, copy secrets.example.h to
 secrets.h and write your network name and password in it. With your own broker
@@ -147,7 +147,24 @@ position. Both NodeMCU sketches print messages on the Serial Monitor at
 9600 baud.
 
 
-8. CHECK THAT IT WORKS
+8. CALIBRATE THE CO2 SENSOR
+---------------------------
+
+Until you do this, the CO2 values and the warnings are not reliable: every
+MQ135 is different.
+
+  1. Leave the sensor powered for at least 24 hours the first time.
+  2. Take it outdoors, away from traffic and people, and wait 30 minutes.
+  3. Open the Serial Monitor of the Arduino at 9600 baud, with the NodeMCU
+     connected. Each reading says "In clean air MQ135_RZERO would be ...".
+  4. Write that number as MQ135_RZERO in AQS_sensors_final_exam.ino and upload
+     it again. Outdoors the CO2 must now be about 420 ppm.
+
+At every start the sensor needs some minutes to warm up: ignore the first
+values. The MQ135 also reacts to other gases, so its CO2 is an estimate.
+
+
+9. CHECK THAT IT WORKS
 ----------------------
 
   - Map page: your zones are shown, colored by their latest reading.

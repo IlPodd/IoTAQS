@@ -12,6 +12,13 @@ barriers_collection = db['barriers']
 zone_collection = db['Zone']
 requests_collection = db['requests']
 
+
+def create_indexes():
+    """Keep the pages fast as the readings grow. Does nothing if they exist."""
+    zone_collection.create_index([('zone', 1), ('time', -1), ('_id', -1)])
+    zone_collection.create_index([('time', -1), ('_id', -1)])
+
+
 # CO2 concentration that corresponds to an air quality index of 100
 CO2_LIMIT_PPM = 1000
 # Index from which the air is shown as close to the limit
